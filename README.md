@@ -5,6 +5,13 @@ Platoboost server issues it — no popup hunting, no manual polling.
 
 ## Run
 
+Hosted (no install, works from any browser):
+https://morazala.github.io/platoboost-key-tool/
+— static page in `docs/` that polls the Platoboost API directly
+from your browser (their API sends `access-control-allow-origin: *`).
+
+Local backend version:
+
 ```
 cd D:\ios\platoboost-key-tool
 python server.py

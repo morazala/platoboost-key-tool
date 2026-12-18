@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Platoboost key fetcher</title>
+<style>
+ body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:24px;max-width:860px;background:#0f1115;color:#e6e9ee}
+ h1{font-size:20px} .sub{color:#9aa3ad;font-size:13px;margin-bottom:16px}
+ textarea{width:100%;height:84px;background:#171a20;color:#e6e9ee;border:1px solid #333;border-radius:8px;padding:10px}
+ button{background:#2f6fed;color:#fff;border:0;border-radius:8px;padding:9px 16px;margin:10px 8px 10px 0;cursor:pointer;font-size:14px}
+ button.alt{background:#39404d} button:disabled{opacity:.5;cursor:wait}
+ #keybox{display:none;margin-top:16px;padding:14px;border:1px solid #2e7d32;border-radius:8px;background:#10231a}
+ #key{font-family:Consolas,monospace;font-size:18px;word-break:break-all}
+ #log{margin-top:16px;background:#0a0c0f;border:1px solid #262b33;border-radius:8px;padding:12px;height:260px;overflow:auto}
+ #log pre{margin:4px 0;font-size:13px;color:#b9c2cc;white-space:pre-wrap}
+ .err{color:#ff8a80} .ok{color:#8affb0}
+ label{color:#9aa3ad;font-size:13px}
+ input[type=number]{width:70px;background:#171a20;color:#e6e9ee;border:1px solid #333;border-radius:6px;padding:6px}
+</style></head><body>
+<h1>Platoboost key fetcher</h1>
+<div class="sub">Paste a checkpoint URL (<code>auth.platorelay.com/a?d=...</code>).
+This hosted page calls <code>/api/session/status</code> directly from your browser
+(CORS verified) and polls until the server issues <code>data.key</code>.
+If the session still needs checkpoint steps, open the checkpoint tab and finish
+them there — the key appears here the instant the server whitelists the session.
+The ticket never leaves your browser except to Platoboost's own API.</div>
+<textarea id="url" placeholder="https://auth.platorelay.com/a?d=..."></textarea>
+<div>
+ <button id="fetch">Get key (poll until issued)</button>
+ <button id="check" class="alt">Check once</button>
+ <button id="stop" class="alt" disabled>Stop</button>
+ <button id="open" class="alt">Open checkpoint page</button>
+</div>
+<div>
+ <label>poll interval (s) <input id="interval" type="number" value="3" min="1" max="30"></label>
+ <label style="margin-left:12px">max wait (min) <input id="maxwait" type="number" value="10" min="1" max="60"></label>
+</div>
+<div id="keybox">KEY: <span id="key"></span> <span id="left"></span>
+ <button id="copy" class="alt">Copy</button></div>
+<div id="log"></div>
+<script>
+const $=id=>document.getElementById(id);
+const urlEl=$('url'), logEl=$('log'), keybox=$('keybox'), keyEl=$('key'), leftEl=$('left');
+const SERVICE_NAMES={1:"Linkvertise",2:"LootLabs/LootLinks",4:"Workink"};
+let polling=false;
+
+function addLog(t,cls){const p=document.createElement('pre');p.textContent=t;if(cls)p.className=cls;logEl.appendChild(p);logEl.scrollTop=logEl.scrollHeight;}
+function ts(){return new Date().toLocaleTimeString();}
+function parseUrl(raw){
+  raw=(raw||"").trim(); if(!raw) throw new Error("empty URL");
+  if(!raw.includes("://")) raw="https://"+raw;
+  const u=new URL(raw);
+  const ticket=u.searchParams.get('d')||u.searchParams.get('ticket')||"";
+  if(!ticket) throw new Error("no d= (or ticket=) parameter found in URL");
+  return {base:u.origin, ticket, hash:u.searchParams.get('hash')||""};
+}
+async function apiGet(base,path,ticket){
+  const r=await fetch(base+"/api"+path+"?ticket="+encodeURIComponent(ticket),{
+    headers:{"Accept":"application/json",
+             "X-Client-Name":"platoboost webclient",
+             "X-Client-Version":"8.2.3"}});
+  return r.json();
+}
+function extractKey(resp){
+  if(!resp||!resp.success) return null;
+  const k=(resp.data||{}).key;
+  return (k&&k!=="KEY_NOT_FOUND")?k:null;
+}
+function summarize(meta){
+  if(!meta||!meta.success) return "metadata unavailable ("+((meta||{}).message||"no data")+")";
+  const d=meta.data||{}, bits=[];
+  if(d.completed!==undefined&&d.completed!==null) bits.push("completed="+d.completed);
+  const rev=d.activeRevenueProfile||{};
+  if(rev&&Object.keys(rev).length){
+    const names=Object.keys(SERVICE_NAMES).filter(b=>(rev.service & +b)).map(b=>SERVICE_NAMES[b]);
+    bits.push("checkpoint provider="+(names.join(",")||rev.service)+
+      " ("+(rev.checkpointCount??"?")+" step(s), mode="+(rev.mode??"?")+")");
+  }
+  if(d.activeTaskProfile) bits.push("task profile active");
+  if(d.completedTasks!==undefined&&d.completedTasks!==null) bits.push("completedTasks="+d.completedTasks);
+  if(d.larp) bits.push("anti-bot (larp) branch");
+  return bits.length?bits.join("; "):"no active profile reported";
+}
+function showKey(k,minutesLeft){
+  keyEl.textContent=k;
+  leftEl.textContent=(minutesLeft!==undefined&&minutesLeft!==null)?("("+minutesLeft+" min left)"):"";
+  keybox.style.display='block';
+}
+$('open').onclick=()=>{const u=urlEl.value.trim(); if(u) window.open(u,'_blank');};
+$('copy').onclick=()=>{navigator.clipboard.writeText(keyEl.textContent); addLog('key copied');};
+$('stop').onclick=()=>{polling=false; $('fetch').disabled=false; $('stop').disabled=true; addLog('polling stopped by user');};
+
+$('check').onclick=async()=>{
+  try{
+    const {base,ticket}=parseUrl(urlEl.value);
+    addLog('['+ts()+'] checking once (ticket '+ticket.length+' chars)...');
+    const st=await apiGet(base,"/session/status",ticket);
+    addLog('status: '+JSON.stringify(st));
+    const k=extractKey(st);
+    if(k){showKey(k,(st.data||{}).minutesLeft); addLog('KEY: '+k,'ok'); return;}
+    if(!st.success){addLog('rejected: '+st.message+" -- link expired, consumed, or malformed",'err'); return;}
+    const meta=await apiGet(base,"/session/metadata",ticket);
+    addLog('metadata: '+summarize(meta));
+    addLog('not whitelisted yet -- finish checkpoint steps, then check again');
+  }catch(e){addLog('error: '+e.message,'err');}
+};
+
+$('fetch').onclick=async()=>{
+  let base,ticket;
+  try{({base,ticket}=parseUrl(urlEl.value));}
+  catch(e){addLog('error: '+e.message,'err'); return;}
+  const interval=Math.max(1,+$('interval').value||3)*1000;
+  const maxWait=Math.max(1,+$('maxwait').value||10)*60*1000;
+  polling=true; $('fetch').disabled=true; $('stop').disabled=false; keybox.style.display='none';
+  addLog('['+ts()+'] polling started (ticket '+ticket.length+' chars, every '+(interval/1000)+'s)...');
+  const deadline=Date.now()+maxWait;
+  let metaSeen=null, first=true;
+  while(polling){
+    try{
+      const st=await apiGet(base,"/session/status",ticket);
+      if(!st.success){
+        addLog('status rejected: '+st.message+' -- link is expired, consumed, or malformed. Get a fresh link.','err');
+        break;
+      }
+      const k=extractKey(st);
+      if(k){
+        showKey(k,(st.data||{}).minutesLeft);
+        addLog('['+ts()+'] server issued key (data.key in status)','ok');
+        addLog('KEY: '+k,'ok');
+        break;
+      }
+      try{
+        const meta=await apiGet(base,"/session/metadata",ticket);
+        const s=summarize(meta);
+        if(first||s!==metaSeen){
+          addLog('['+ts()+'] state: '+s);
+          addLog('not whitelisted yet -- finish the checkpoint steps (Open checkpoint page), polling continues...');
+          metaSeen=s;
+        }
+      }catch(e){ addLog('metadata check failed (will retry): '+e.message); }
+      first=false;
+      if(Date.now()>=deadline){
+        addLog('timed out after '+(maxWait/60000)+' min without an issued key','err');
+        break;
+      }
+    }catch(e){
+      addLog('network error (will retry): '+e.message,'err');
+      if(Date.now()>=deadline){addLog('timed out','err'); break;}
+    }
+    await new Promise(r=>setTimeout(r,interval));
+  }
+  polling=false; $('fetch').disabled=false; $('stop').disabled=true;
+};
+</script></body></html>
