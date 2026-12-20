@@ -1,47 +1,44 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Platoboost key fetcher</title>
+<title>Platoboost key issuer</title>
 <style>
  body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:24px;max-width:860px;background:#0f1115;color:#e6e9ee}
- h1{font-size:20px} .sub{color:#9aa3ad;font-size:13px;margin-bottom:16px}
+ h1{font-size:20px} .sub{color:#9aa3ad;font-size:13px;margin-bottom:16px;line-height:1.45}
  textarea{width:100%;height:84px;background:#171a20;color:#e6e9ee;border:1px solid #333;border-radius:8px;padding:10px}
  button{background:#2f6fed;color:#fff;border:0;border-radius:8px;padding:9px 16px;margin:10px 8px 10px 0;cursor:pointer;font-size:14px}
  button.alt{background:#39404d} button:disabled{opacity:.5;cursor:wait}
  #keybox{display:none;margin-top:16px;padding:14px;border:1px solid #2e7d32;border-radius:8px;background:#10231a}
  #key{font-family:Consolas,monospace;font-size:18px;word-break:break-all}
- #log{margin-top:16px;background:#0a0c0f;border:1px solid #262b33;border-radius:8px;padding:12px;height:260px;overflow:auto}
+ #log{margin-top:16px;background:#0a0c0f;border:1px solid #262b33;border-radius:8px;padding:12px;height:320px;overflow:auto}
  #log pre{margin:4px 0;font-size:13px;color:#b9c2cc;white-space:pre-wrap}
  .err{color:#ff8a80} .ok{color:#8affb0}
- label{color:#9aa3ad;font-size:13px}
- input[type=number]{width:70px;background:#171a20;color:#e6e9ee;border:1px solid #333;border-radius:6px;padding:6px}
 </style></head><body>
-<h1>Platoboost key fetcher</h1>
-<div class="sub">Paste a checkpoint URL (<code>auth.platorelay.com/a?d=...</code>).
-This hosted page calls <code>/api/session/status</code> directly from your browser
-(CORS verified) and polls until the server issues <code>data.key</code>.
-If the session still needs checkpoint steps, open the checkpoint tab and finish
-them there — the key appears here the instant the server whitelists the session.
-The ticket never leaves your browser except to Platoboost's own API.</div>
+<h1>Platoboost key issuer</h1>
+<div class="sub">Paste a fresh checkpoint URL (<code>auth.platorelay.com/a?d=...</code>).
+The page runs Platoboost's own API sequence from your browser: status → metadata →
+<code>PUT /session/step</code> (gets a signed return ticket from the Linkvertise
+URL) → <code>PUT /session/step</code> on that return ticket → status, and shows
+the <code>FREE_...</code> key. No Playwright, no provider page, no popup/captcha
+needed. The ticket never leaves your browser except to Platoboost's own API.</div>
 <textarea id="url" placeholder="https://auth.platorelay.com/a?d=..."></textarea>
 <div>
- <button id="fetch">Get key (poll until issued)</button>
- <button id="check" class="alt">Check once</button>
- <button id="stop" class="alt" disabled>Stop</button>
- <button id="open" class="alt">Open checkpoint page</button>
+ <button id="issue">Issue key (automatic)</button>
+ <button id="check" class="alt">Check status</button>
+ <button id="copy" class="alt">Copy key</button>
 </div>
-<div>
- <label>poll interval (s) <input id="interval" type="number" value="3" min="1" max="30"></label>
- <label style="margin-left:12px">max wait (min) <input id="maxwait" type="number" value="10" min="1" max="60"></label>
-</div>
-<div id="keybox">KEY: <span id="key"></span> <span id="left"></span>
- <button id="copy" class="alt">Copy</button></div>
+<div id="keybox">KEY: <span id="key"></span> <span id="left"></span></div>
 <div id="log"></div>
 <script>
 const $=id=>document.getElementById(id);
 const urlEl=$('url'), logEl=$('log'), keybox=$('keybox'), keyEl=$('key'), leftEl=$('left');
 const SERVICE_NAMES={1:"Linkvertise",2:"LootLabs/LootLinks",4:"Workink"};
-let polling=false;
+const API_HEADERS={
+  "Accept":"application/json, text/plain, */*",
+  "X-Client-Name":"platoboost webclient",
+  "X-Client-Version":"8.2.3"
+};
+let busy=false;
 
 function addLog(t,cls){const p=document.createElement('pre');p.textContent=t;if(cls)p.className=cls;logEl.appendChild(p);logEl.scrollTop=logEl.scrollHeight;}
 function ts(){return new Date().toLocaleTimeString();}
@@ -51,14 +48,7 @@ function parseUrl(raw){
   const u=new URL(raw);
   const ticket=u.searchParams.get('d')||u.searchParams.get('ticket')||"";
   if(!ticket) throw new Error("no d= (or ticket=) parameter found in URL");
-  return {base:u.origin, ticket, hash:u.searchParams.get('hash')||""};
-}
-async function apiGet(base,path,ticket){
-  const r=await fetch(base+"/api"+path+"?ticket="+encodeURIComponent(ticket),{
-    headers:{"Accept":"application/json",
-             "X-Client-Name":"platoboost webclient",
-             "X-Client-Version":"8.2.3"}});
-  return r.json();
+  return {base:u.origin, ticket};
 }
 function extractKey(resp){
   if(!resp||!resp.success) return null;
@@ -85,69 +75,139 @@ function showKey(k,minutesLeft){
   leftEl.textContent=(minutesLeft!==undefined&&minutesLeft!==null)?("("+minutesLeft+" min left)"):"";
   keybox.style.display='block';
 }
-$('open').onclick=()=>{const u=urlEl.value.trim(); if(u) window.open(u,'_blank');};
-$('copy').onclick=()=>{navigator.clipboard.writeText(keyEl.textContent); addLog('key copied');};
-$('stop').onclick=()=>{polling=false; $('fetch').disabled=false; $('stop').disabled=true; addLog('polling stopped by user');};
+async function readJson(r){
+  const text=await r.text();
+  let j;
+  try{j=JSON.parse(text);}catch(e){throw new Error("HTTP "+r.status+": "+text.slice(0,200));}
+  if(!r.ok && j && j.message===undefined) throw new Error("HTTP "+r.status);
+  return j;
+}
+async function apiGet(base,path,ticket){
+  const r=await fetch(base+"/api"+path+"?ticket="+encodeURIComponent(ticket),{headers:API_HEADERS});
+  return readJson(r);
+}
+async function apiPutStep(base,ticket,service,body){
+  const r=await fetch(base+"/api/session/step?ticket="+encodeURIComponent(ticket)+"&service="+encodeURIComponent(service),{
+    method:"PUT",
+    headers:{...API_HEADERS,"Content-Type":"application/json"},
+    body:JSON.stringify(body)
+  });
+  return readJson(r);
+}
+function charBytes(s){return Uint8Array.from(s.split('').map(c=>c.charCodeAt(0)&0xff));}
+async function aesCtrHex(ticket,keyStart,keyEnd,ivStart,ivEnd,plaintext){
+  const keyBytes=charBytes(ticket.slice(keyStart,keyEnd));
+  const iv=charBytes(ticket.slice(ivStart,ivEnd));
+  const key=await crypto.subtle.importKey("raw",keyBytes,{name:"AES-CTR"},false,["encrypt"]);
+  const enc=await crypto.subtle.encrypt({name:"AES-CTR",counter:iv,length:32},key,new TextEncoder().encode(plaintext));
+  return Array.from(new Uint8Array(enc),b=>b.toString(16).padStart(2,"0")).join("");
+}
+async function buildStepPayload(ticket){
+  if(ticket.length<33) throw new Error("ticket too short for step payload");
+  const now=Date.now();
+  const metaPlain=JSON.stringify({browserInfo:[]});
+  const streamPlain=JSON.stringify({events:[{event:0,data:{time:now,length:0}}],codecProof:{}});
+  const meta=await aesCtrHex(ticket,0,16,16,32,metaPlain);
+  const stream=await aesCtrHex(ticket,1,17,17,33,streamPlain);
+  return {captcha:"",meta,stream,resolved:false};
+}
+function returnTicketFromStep(stepResp){
+  if(!stepResp||!stepResp.success) return null;
+  const url=(stepResp.data||{}).url||"";
+  if(!url||url==="about:blank") return null;
+  let r;
+  try{r=new URL(url).searchParams.get("r");}catch(e){return null;}
+  if(!r) return null;
+  const b64=r.replace(/ /g,"+").replace(/-/g,"+").replace(/_/g,"/");
+  let bin;
+  try{bin=atob(b64+"=".repeat((4-b64.length%4)%4));}catch(e){return null;}
+  const decoded=new TextDecoder().decode(Uint8Array.from(bin,c=>c.charCodeAt(0)));
+  const m=decoded.match(/[?&]d=([A-Za-z0-9_-]+)/);
+  return m?m[1]:null;
+}
+$('copy').onclick=()=>{if(keyEl.textContent){navigator.clipboard.writeText(keyEl.textContent);addLog('key copied');}};
 
 $('check').onclick=async()=>{
   try{
     const {base,ticket}=parseUrl(urlEl.value);
-    addLog('['+ts()+'] checking once (ticket '+ticket.length+' chars)...');
+    addLog('['+ts()+'] checking status (ticket '+ticket.length+' chars)...');
     const st=await apiGet(base,"/session/status",ticket);
     addLog('status: '+JSON.stringify(st));
     const k=extractKey(st);
-    if(k){showKey(k,(st.data||{}).minutesLeft); addLog('KEY: '+k,'ok'); return;}
-    if(!st.success){addLog('rejected: '+st.message+" -- link expired, consumed, or malformed",'err'); return;}
+    if(k){showKey(k,(st.data||{}).minutesLeft);addLog('KEY: '+k,'ok');return;}
+    if(!st.success){addLog('rejected: '+st.message+" -- link expired, consumed, or malformed",'err');return;}
     const meta=await apiGet(base,"/session/metadata",ticket);
     addLog('metadata: '+summarize(meta));
-    addLog('not whitelisted yet -- finish checkpoint steps, then check again');
+    addLog('no key yet -- click Issue key (automatic)');
   }catch(e){addLog('error: '+e.message,'err');}
 };
 
-$('fetch').onclick=async()=>{
+$('issue').onclick=async()=>{
+  if(busy) return;
   let base,ticket;
   try{({base,ticket}=parseUrl(urlEl.value));}
-  catch(e){addLog('error: '+e.message,'err'); return;}
-  const interval=Math.max(1,+$('interval').value||3)*1000;
-  const maxWait=Math.max(1,+$('maxwait').value||10)*60*1000;
-  polling=true; $('fetch').disabled=true; $('stop').disabled=false; keybox.style.display='none';
-  addLog('['+ts()+'] polling started (ticket '+ticket.length+' chars, every '+(interval/1000)+'s)...');
-  const deadline=Date.now()+maxWait;
-  let metaSeen=null, first=true;
-  while(polling){
-    try{
-      const st=await apiGet(base,"/session/status",ticket);
-      if(!st.success){
-        addLog('status rejected: '+st.message+' -- link is expired, consumed, or malformed. Get a fresh link.','err');
-        break;
-      }
-      const k=extractKey(st);
-      if(k){
-        showKey(k,(st.data||{}).minutesLeft);
-        addLog('['+ts()+'] server issued key (data.key in status)','ok');
-        addLog('KEY: '+k,'ok');
-        break;
-      }
-      try{
-        const meta=await apiGet(base,"/session/metadata",ticket);
-        const s=summarize(meta);
-        if(first||s!==metaSeen){
-          addLog('['+ts()+'] state: '+s);
-          addLog('not whitelisted yet -- finish the checkpoint steps (Open checkpoint page), polling continues...');
-          metaSeen=s;
-        }
-      }catch(e){ addLog('metadata check failed (will retry): '+e.message); }
-      first=false;
-      if(Date.now()>=deadline){
-        addLog('timed out after '+(maxWait/60000)+' min without an issued key','err');
-        break;
-      }
-    }catch(e){
-      addLog('network error (will retry): '+e.message,'err');
-      if(Date.now()>=deadline){addLog('timed out','err'); break;}
+  catch(e){addLog('error: '+e.message,'err');return;}
+  busy=true; $('issue').disabled=true; keybox.style.display='none';
+  addLog('['+ts()+'] issuing key via Platoboost API (ticket '+ticket.length+' chars)...');
+  try{
+    let st=await apiGet(base,"/session/status",ticket);
+    addLog('status: '+JSON.stringify(st));
+    if(!st.success){
+      addLog('rejected: '+st.message+" -- link expired, consumed, or malformed. Get a fresh link.",'err');
+      return;
     }
-    await new Promise(r=>setTimeout(r,interval));
-  }
-  polling=false; $('fetch').disabled=false; $('stop').disabled=true;
+    let key=extractKey(st);
+    if(key){showKey(key,(st.data||{}).minutesLeft);addLog('key already issued (status)','ok');addLog('KEY: '+key,'ok');return;}
+
+    const meta=await apiGet(base,"/session/metadata",ticket);
+    addLog('state: '+summarize(meta));
+
+    const service=1; // Linkvertise branch returns the signed return ticket in ?r=
+    addLog('step 1/2: requesting signed return ticket...');
+    const step1=await apiPutStep(base,ticket,service,await buildStepPayload(ticket));
+    addLog('step 1 response: '+JSON.stringify(step1).slice(0,500));
+    let returnTicket=returnTicketFromStep(step1);
+
+    if(!returnTicket){
+      if(step1 && step1.success && (step1.data||{}).url==="about:blank"){
+        addLog('step 1 returned about:blank; checking status...');
+      }else{
+        addLog('step 1 did not return a return ticket ('+((step1&&step1.message)||"no r= parameter")+')','err');
+      }
+    }else{
+      addLog('got signed return ticket ('+returnTicket.length+' chars)');
+      addLog('step 2/2: finalizing session with return ticket...');
+      const step2=await apiPutStep(base,returnTicket,service,await buildStepPayload(returnTicket));
+      addLog('step 2 response: '+JSON.stringify(step2).slice(0,500));
+      if(!step2.success) addLog('step 2 note: '+step2.message+' (still checking status)','err');
+    }
+
+    // Poll status on the original session and on the return ticket.
+    const targets=[["original",ticket]];
+    if(returnTicket) targets.push(["return",returnTicket]);
+    for(let attempt=0;attempt<10;attempt++){
+      for(const [label,t] of targets){
+        try{
+          const s=await apiGet(base,"/session/status",t);
+          const k=extractKey(s);
+          if(k){
+            showKey(k,(s.data||{}).minutesLeft);
+            addLog('server issued key via '+label+' status (minutesLeft='+((s.data||{}).minutesLeft)+')','ok');
+            addLog('KEY: '+k,'ok');
+            return;
+          }
+        }catch(e){addLog(label+' status error: '+e.message,'err');}
+      }
+      await new Promise(r=>setTimeout(r,500));
+    }
+    addLog('finished step flow but no key was issued','err');
+    if(returnTicket){
+      try{
+        const m2=await apiGet(base,"/session/metadata",returnTicket);
+        addLog('return-ticket metadata: '+summarize(m2),'err');
+      }catch(e){}
+    }
+  }catch(e){addLog('error: '+e.message,'err');}
+  finally{busy=false; $('issue').disabled=false;}
 };
 </script></body></html>

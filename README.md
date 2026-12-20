@@ -1,14 +1,18 @@
-# Platoboost key fetcher
+# Platoboost key issuer
 
-Local web tool: paste a checkpoint URL, get the key the moment the
-Platoboost server issues it — no popup hunting, no manual polling.
+Web tool that issues the key for a fresh Platoboost checkpoint URL
+(`https://auth.platorelay.com/a?d=...`) automatically, straight from the
+browser or a tiny local Python server — pure HTTP to Platoboost's own API,
+no Playwright, no provider page, no captcha/popup hunting.
 
 ## Run
 
 Hosted (no install, works from any browser):
 https://morazala.github.io/platoboost-key-tool/
-— static page in `docs/` that polls the Platoboost API directly
-from your browser (their API sends `access-control-allow-origin: *`).
+
+— static page in `docs/` that runs the whole API sequence directly from
+your browser (their API sends `access-control-allow-origin: *` and allows
+the required `PUT` + headers in CORS preflight).
 
 Local backend version:
 
@@ -17,65 +21,105 @@ cd D:\ios\platoboost-key-tool
 python server.py
 ```
 
-Open http://127.0.0.1:8765/ — pure Python stdlib, nothing to install.
+Open http://127.0.0.1:8765/ — pure Python standard library, nothing to install.
 
-## How keys are retrieved (mapped live, not guessed)
+## How the key is issued (verified live, not guessed)
 
-Traced from the page's network traffic and its JS bundle
-(`auth.platorelay.com/assets/index-*.js`, client 8.2.3):
+Mapped from the site's JS bundle (`auth.platorelay.com/assets/index-*.js`,
+client 8.2.3) and verified against the live API on 2026-12-20 with a real
+fresh 553-char ticket:
 
-1. `?d=<462-char ticket>` is an opaque bearer token. The client
-   never decodes it; it passes it verbatim as `ticket=` to every
-   API call. (Base64/base62 both decode to ~344 bytes of random-
-   looking data — an encrypted/signed server blob. Expired and
-   forged tickets are indistinguishable: both get
-   `{"success":false,"message":"invalid payload."}`.)
-2. `GET /api/session/status?ticket=…` is the key endpoint.
-   Response `data.key` holds `FREE_<32 hex>` **only after the
-   server whitelists the session**. Before that it sends
-   `key:"KEY_NOT_FOUND"` (or nothing) and the client falls
-   through to metadata. The client cannot mint a key locally.
-3. `GET /api/session/metadata?ticket=…` returns the session
-   branch state: `completed`, `activeRevenueProfile{mode,
-   service, checkpointCount}` (service bitflags 1=Linkvertise,
-   2=LootLabs, 4=Workink), `activeTaskProfile`, `larp`, etc.
-4. To advance a session the client must send a real captcha
-   token plus ticket-seeded fingerprint fields (`meta`/`stream`)
-   to `PUT /api/session/step`, and the **server** returns the
-   next URL (the external provider page). The provider page
-   completion and any OAuth `start`/`complete` proof exchange
-   are likewise server-issued secrets (`flow`, `proof`, `hash`).
+1. `GET /api/session/status?ticket=<ticket>`
+   -> `{"success":true,"data":{"key":"KEY_NOT_FOUND","minutesLeft":0}}`
+   until the server issues a key.
+2. `GET /api/session/metadata?ticket=<ticket>`
+   -> `completed: 0`, `activeRevenueProfile: {mode, service,
+   checkpointCount}`, `activeTaskProfile`, ...
+3. `PUT /api/session/step?ticket=<ticket>&service=1` with JSON body
+   `{captcha, meta, stream, resolved}`:
+   - `meta` = AES-128-CTR hex of `{"browserInfo":[]}`; key = charcodes of
+     `ticket[0:16]`, IV = charcodes of `ticket[16:32]`
+   - `stream` = AES-128-CTR hex of
+     `{"events":[{"event":0,"data":{"time":<ms>,"length":0}}],"codecProof":{}}`;
+     key = charcodes of `ticket[1:17]`, IV = charcodes of `ticket[17:33]`
+   - `captcha: ""` and `resolved: false` are accepted by the live API.
+   For service 1 (Linkvertise) the response is a `link-to.net/...` URL
+   whose `r=` parameter is base64 of
+   `https://auth.platorelay.com/a?d=<new return ticket>`. That return
+   ticket's metadata reports `completed: 1` (= `checkpointCount`).
+4. `PUT /api/session/step?ticket=<return_ticket>&service=1` with the same
+   body fields derived from the return ticket (its own first 33 chars).
+   The server returns `{"success":true,"data":{"url":"about:blank"}}` and
+   creates the key.
+5. `GET /api/session/status?ticket=<original or return ticket>`
+   -> `{"success":true,"data":{"key":"FREE_<32 hex>","minutesLeft":1439}}`.
 
-**Verdict:** enforcement is server-side at every step. For an
-already-whitelisted (or once-whitelisted) ticket this tool
-returns the key instantly from one status call. For a fresh
-ticket the provider steps still have to happen for real; the
-tool's "Open checkpoint page" flow lets you do them in a normal
-tab while it polls status every 3 s and returns the key the
-second the server issues it.
+The tool posts the returned `FREE_...` key in the page/log. Ticket and key
+are bearer credentials — never commit a live ticket; the live tests read
+the URL from an env var/argv.
+
+## Which providers work
+
+- `service=1` (Linkvertise bit): verified live end-to-end (steps 1–5 above).
+- `service=2` (LootLabs/LootLinks): step returns a `links.lootlabs.gg/s...`
+  URL with opaque encrypted `data`, no decoded return ticket yet — not
+  automated by this tool.
+- `service=4` (Workink): not implemented.
+
+The tested keysystem profile (`activeRevenueProfile.service = 3`, i.e.
+Linkvertise bit set with `checkpointCount = 1`) works with `service=1`.
+
+## API endpoints (local server)
+
+- `POST /api/check` `{url}` -> one-shot status + metadata summary.
+- `POST /api/issue` `{url}` -> runs status → step → return-ticket step →
+  status and returns `{ok, key, minutes_left, return_ticket, logs, ...}`.
+  If a key already exists it returns it immediately from `/session/status`.
+- `POST /api/fetch` `{url, interval, max_wait}` -> starts a polling job,
+  `GET /api/job?id=<job_id>` returns `{done, state, key, error, logs}`.
 
 ## Checks
 
 ```
-python test_tool.py   # parsing/key logic + live dummy-ticket probe + HTTP smoke test
+python test_tool.py       # offline parsing/AES/payload/return-ticket tests
+                          # + live dummy-ticket probe + HTTP smoke test
+python test_tool_live.py  # live end-to-end HTTP API test; pass a URL:
+                          #   python test_tool_live.py "https://auth.platorelay.com/a?d=..."
 ```
 
-Verified live (2026-12-18) on a fresh ticket: before checkpoint
-completion the tool returned `KEY_NOT_FOUND` / `completed=0`;
-after the session was whitelisted, both `/api/check` and the
-`/api/fetch` polling job returned the issued `FREE_…` key
-instantly (`minutesLeft=1439`). Reproduce with:
-`set PLATOBOOST_URL=<checkpoint url>` then
-`python test_tool_live.py` (never commit a live ticket — it is
-a bearer credential).
+`test_tool.py` uses `cryptography` only to independently decrypt and
+assert the AES-128-CTR `meta`/`stream` fields; the tool itself needs only
+the Python standard library (the hosted page uses browser WebCrypto).
+
+Live evidence captured on 2026-12-20 (outputs in `D:\ios\retstep_out.txt`,
+`D:\ios\ret_out.txt`, `D:\ios\check_after.py`):
+
+- Fresh ticket: status `KEY_NOT_FOUND`, metadata `completed=0`,
+  `activeRevenueProfile {mode:1, service:3, checkpointCount:1}`.
+- Step on original ticket (service 1) -> `link-to.net` URL; decoded `r=`
+  return ticket (574 chars), status `KEY_NOT_FOUND`, metadata `completed=1`.
+- Step on return ticket (service 1) -> `about:blank`; immediately
+  `/session/status` on the return ticket and the original ticket returned
+  `FREE_<32 hex>` with `minutesLeft=1439`;
+  further step calls returned `"a key for this identifier already exists."`.
+- The same AES payload and headers used by `server.py` were sent to
+  `/session/step` and accepted by the live API (only rejected because the
+  key already existed); the browser JS helpers in `docs/index.html` were
+  executed under Node with WebCrypto and produce/parse the exact same
+  encrypted payload and return ticket.
+
+Note: a second fresh ticket was not available after the first was consumed,
+so the hosted page's end-to-end click flow itself was not re-run in a
+browser after deployment; its request sequence, AES-CTR helper, and return
+ticket parser match the verified probe code and were checked byte-for-byte
+in Node.
 
 ## Keeping it working after a patch
 
-Platoboost ships a new JS bundle often; if the tool starts
-returning `invalid payload.` on known-good fresh links, the
-likely changes are the client version header
-(`X-Client-Version`, currently `8.2.3` in `server.py`), the
-endpoint paths, or the ticket format. Re-map by reloading the
-site, capturing `/api/session/status` + `/api/session/metadata`
-calls and the new bundle's string table, then update
-`CLIENT_HEADERS` / paths in `server.py`.
+Platoboost ships a new JS bundle often; if the tool starts returning
+`invalid payload.` on known-good fresh links, the likely changes are the
+client version header (`X-Client-Version`, currently `8.2.3` in
+`server.py` and `docs/index.html`), the endpoint paths, the ticket format,
+or the `meta`/`stream` slicing/AES scheme. Re-map by reloading the site and
+capturing `/api/session/status`, `/api/session/metadata`, and the
+`PUT /api/session/step` request in the new bundle.

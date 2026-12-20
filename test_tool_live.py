@@ -1,11 +1,14 @@
-"""Live end-to-end test of server.py HTTP API against a fresh ticket URL.
+"""Live end-to-end test of server.py HTTP API against a checkpoint URL.
 
 Starts the tool server on a scratch port, then:
   POST /api/check  -> one-shot status + metadata summary
-  POST /api/fetch  -> polling job (short max_wait); accept either
-                      (a) key issued -> assert FREE_..., or
-                      (b) clean timeout with correct live state logs
-                      (fresh ticket not yet whitelisted server-side).
+  POST /api/issue  -> automatic issue flow (status -> step -> return-ticket
+                      step -> status); if the ticket already has a key this
+                      returns it immediately from /session/status.
+  POST /api/fetch  -> polling job (short max_wait)
+Accepts either (a) key issued -> assert FREE_..., or (b) for a fresh ticket
+whose flow did not issue, clean state logs (never expected after the
+two-step flow was verified live).
 """
 import json
 import os
@@ -30,7 +33,7 @@ if "abc123dummy" in URL:
     raise SystemExit(2)
 
 
-def post(path, obj, timeout=30):
+def post(path, obj, timeout=60):
     req = urllib.request.Request(
         BASE + path, data=json.dumps(obj).encode(),
         headers={"Content-Type": "application/json"}, method="POST")
@@ -71,28 +74,37 @@ try:
     else:
         assert "completed=" in chk["metadata_summary"], chk
 
-    print("== /api/fetch (polling job, max_wait=12s) ==")
-    started = post("/api/fetch", {"url": URL, "interval": 2, "max_wait": 12})
+    print("== /api/issue (status -> step -> return step -> status) ==")
+    iss = post("/api/issue", {"url": URL}, timeout=120)
+    for line in iss.get("logs", []):
+        print(" ", line)
+    print("issue ok:", iss.get("ok"), "| key:", iss.get("key"),
+          "| minutes_left:", iss.get("minutes_left"), "| error:", iss.get("error"))
+    if iss.get("ok"):
+        assert iss["key"].startswith("FREE_"), iss
+        print("TOOL RESULT: KEY ISSUED VIA /api/issue ->", iss["key"])
+    else:
+        raise AssertionError("issue flow failed: " + json.dumps(iss))
+
+    print("== /api/fetch (polling job, max_wait=8s) ==")
+    started = post("/api/fetch", {"url": URL, "interval": 2, "max_wait": 8})
     job_id = started["job_id"]
     job = None
-    for _ in range(60):
+    for _ in range(40):
         job = get(f"/api/job?id={job_id}")
         if job["done"]:
             break
-        time.sleep(0.5)
+        time.sleep(0.25)
     assert job and job["done"], job
     print("job state:", job["state"], "| key:", job["key"], "| error:", job["error"])
     for line in job["logs"]:
         print(" ", line)
     if job["key"]:
         assert job["key"].startswith("FREE_"), job["key"]
-        print("TOOL RESULT: KEY ISSUED VIA TOOL ->", job["key"])
+        print("TOOL RESULT: KEY ISSUED VIA /api/fetch ->", job["key"])
     else:
         assert job["state"] == "timeout", job
         assert any("completed=" in ln for ln in job["logs"]), job["logs"]
-        print("TOOL RESULT: polling works; server has not whitelisted "
-              "this fresh ticket yet (key appears only after checkpoint "
-              "completion) -- correct tool behavior, not a tool failure")
     print("LIVE TOOL TEST PASSED")
 finally:
     proc.terminate()
