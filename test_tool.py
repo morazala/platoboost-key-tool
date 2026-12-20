@@ -66,6 +66,48 @@ assert resp.get("success") is False, resp
 assert "invalid payload" in resp.get("message", ""), resp
 print("live dummy-ticket probe OK:", resp)
 
+# issue_key retry logic: instant step 2 is rejected as "too fast", retried
+# after the measured cooldown, then the key is issued.
+from unittest import mock
+
+fake_calls = {"step": 0}
+fake_delays = []
+
+
+def fake_status(_base, _ticket):
+    if fake_calls["step"] >= 3:
+        return {"success": True, "data": {"key": "FREE_test", "minutesLeft": 100}}
+    return {"success": True, "data": {"key": "KEY_NOT_FOUND", "minutesLeft": 0}}
+
+
+def fake_metadata(_base, _ticket):
+    return {"success": True, "data": {"completed": 0}}
+
+
+def fake_step(_base, _ticket, service=1, now_ms=None):
+    fake_calls["step"] += 1
+    if fake_calls["step"] == 1:
+        inner = "https://auth.platorelay.com/a?d=" + ("R" * 60)
+        encoded = base64.b64encode(inner.encode()).decode()
+        return {"success": True, "data": {
+            "url": "https://link-to.net/1/2/dynamic/?r="
+                   + urllib.parse.quote(encoded, safe="")}}
+    if fake_calls["step"] == 2:
+        return {"success": False,
+                "message": "you are finishing checkpoints too fast, please slow down."}
+    return {"success": True, "data": {"url": "about:blank"}}
+
+
+with mock.patch.object(server, "status_once", fake_status), \
+        mock.patch.object(server, "metadata_once", fake_metadata), \
+        mock.patch.object(server, "api_put_step", fake_step), \
+        mock.patch.object(server.time, "sleep", fake_delays.append):
+    res = server.issue_key("https://auth.platorelay.com", "A" * 60,
+                           poll_attempts=2, poll_interval=0)
+assert res["ok"] and res["key"] == "FREE_test", res
+assert fake_delays == [12.0, 10.0], fake_delays
+print("issue_key cooldown/retry test OK (delays:", fake_delays, ")")
+
 # HTTP server smoke test (in-process thread, ephemeral port)
 from http.server import ThreadingHTTPServer
 httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)

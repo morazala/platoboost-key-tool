@@ -301,8 +301,14 @@ def summarize_metadata(meta_resp):
 # ---------------------------------------------------------------- auto issuer
 
 def issue_key(base, ticket, service=1, poll_attempts=8, poll_interval=0.5,
-              now_ms=None):
-    """Run status -> step -> step(return ticket) -> status and return key.
+              now_ms=None, step2_delay=12.0, step2_retry_delay=10.0,
+              step2_retries=3):
+    """Run status -> step -> wait -> step(return ticket) -> status.
+
+    The live API rejects an instant second checkpoint with
+    "you are finishing checkpoints too fast, please slow down.".
+    Measured on 2026-12-20: rejected at step1+0.0s, accepted at
+    step1+10.8s. We wait 12s by default and retry on that message.
 
     Returns a result dict: ok, key, minutes_left, return_ticket, logs,
     error, status, step1, step2.
@@ -386,11 +392,29 @@ def issue_key(base, ticket, service=1, poll_attempts=8, poll_interval=0.5,
             result["return_ticket"] = return_ticket
             log(f"step 1 issued signed return ticket ({len(return_ticket)} chars)")
             # Step 2: finalize with the return ticket (completed==checkpointCount).
-            try:
-                step2 = api_put_step(base, return_ticket, service=service,
-                                     now_ms=now_ms)
-            except Exception as e:
-                step2 = {"success": False, "message": str(e)}
+            # Live API rejects an instant second checkpoint: "you are finishing
+            # checkpoints too fast, please slow down." Measured 2026-12-20:
+            # rejected at step1+0.0s, accepted at step1+10.8s.
+            if step2_delay > 0:
+                log(f"waiting {step2_delay:.0f}s before step 2 "
+                    "(server enforces a minimum checkpoint time)")
+                time.sleep(step2_delay)
+            step2 = None
+            for attempt in range(max(1, step2_retries + 1)):
+                try:
+                    step2 = api_put_step(base, return_ticket, service=service,
+                                         now_ms=now_ms)
+                except Exception as e:
+                    step2 = {"success": False, "message": str(e)}
+                    break
+                if step2.get("success"):
+                    break
+                msg = str(step2.get("message", "unknown error"))
+                if "too fast" not in msg.lower() or attempt >= step2_retries:
+                    break
+                log(f"step 2 too fast (attempt {attempt + 1}); waiting "
+                    f"{step2_retry_delay:.0f}s and retrying")
+                time.sleep(step2_retry_delay)
             result["step2"] = step2
             if step2.get("success"):
                 u2 = (step2.get("data") or {}).get("url") or ""

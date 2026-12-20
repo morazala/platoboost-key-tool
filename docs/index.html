@@ -95,6 +95,13 @@ async function apiPutStep(base,ticket,service,body){
   return readJson(r);
 }
 function charBytes(s){return Uint8Array.from(s.split('').map(c=>c.charCodeAt(0)&0xff));}
+function sleep(ms){return new Promise(r=>setTimeout(r,ms));}
+async function waitSeconds(seconds,label){
+  for(let left=seconds;left>0;left--){
+    if(left===seconds||left%3===0||left===1) addLog(label+': '+left+'s...');
+    await sleep(1000);
+  }
+}
 async function aesCtrHex(ticket,keyStart,keyEnd,ivStart,ivEnd,plaintext){
   const keyBytes=charBytes(ticket.slice(keyStart,keyEnd));
   const iv=charBytes(ticket.slice(ivStart,ivEnd));
@@ -176,10 +183,23 @@ $('issue').onclick=async()=>{
       }
     }else{
       addLog('got signed return ticket ('+returnTicket.length+' chars)');
-      addLog('step 2/2: finalizing session with return ticket...');
-      const step2=await apiPutStep(base,returnTicket,service,await buildStepPayload(returnTicket));
-      addLog('step 2 response: '+JSON.stringify(step2).slice(0,500));
-      if(!step2.success) addLog('step 2 note: '+step2.message+' (still checking status)','err');
+      // The API rejects an instant second checkpoint with
+      // "you are finishing checkpoints too fast, please slow down."
+      // Measured 2026-12-20: rejected at step1+0.0s, accepted at step1+10.8s.
+      const STEP2_DELAY=12, STEP2_RETRY=10, STEP2_MAX_RETRIES=3;
+      await waitSeconds(STEP2_DELAY,'waiting before step 2/2 (minimum checkpoint time)');
+      let step2=null;
+      for(let attempt=0;attempt<=STEP2_MAX_RETRIES;attempt++){
+        addLog('step 2/2: finalizing session with return ticket'+(attempt?(' (retry '+attempt+')'):'')+'...');
+        step2=await apiPutStep(base,returnTicket,service,await buildStepPayload(returnTicket));
+        addLog('step 2 response: '+JSON.stringify(step2).slice(0,500));
+        if(step2.success) break;
+        const msg=String(step2.message||'');
+        if(!/too fast/i.test(msg)||attempt===STEP2_MAX_RETRIES) break;
+        addLog('step 2 too fast; waiting '+STEP2_RETRY+'s and retrying...','err');
+        await sleep(STEP2_RETRY*1000);
+      }
+      if(step2&&!step2.success) addLog('step 2 note: '+step2.message+' (still checking status)','err');
     }
 
     // Poll status on the original session and on the return ticket.

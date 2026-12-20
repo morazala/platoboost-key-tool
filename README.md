@@ -47,10 +47,15 @@ fresh 553-char ticket:
    whose `r=` parameter is base64 of
    `https://auth.platorelay.com/a?d=<new return ticket>`. That return
    ticket's metadata reports `completed: 1` (= `checkpointCount`).
-4. `PUT /api/session/step?ticket=<return_ticket>&service=1` with the same
-   body fields derived from the return ticket (its own first 33 chars).
-   The server returns `{"success":true,"data":{"url":"about:blank"}}` and
-   creates the key.
+4. **Wait, then** `PUT /api/session/step?ticket=<return_ticket>&service=1`
+   with the same body fields derived from the return ticket (its own first
+   33 chars). The live server enforces a minimum checkpoint time: an
+   instant second step is rejected with
+   `you are finishing checkpoints too fast, please slow down.`
+   (measured 2026-12-20: rejected at step1+0.0s, accepted at
+   step1+10.8s). The tool waits 12 s, retries every 10 s (up to 3 times)
+   if it still says "too fast", and the server then returns
+   `{"success":true,"data":{"url":"about:blank"}}` and creates the key.
 5. `GET /api/session/status?ticket=<original or return ticket>`
    -> `{"success":true,"data":{"key":"FREE_<32 hex>","minutesLeft":1439}}`.
 
@@ -72,8 +77,9 @@ Linkvertise bit set with `checkpointCount = 1`) works with `service=1`.
 ## API endpoints (local server)
 
 - `POST /api/check` `{url}` -> one-shot status + metadata summary.
-- `POST /api/issue` `{url}` -> runs status → step → return-ticket step →
-  status and returns `{ok, key, minutes_left, return_ticket, logs, ...}`.
+- `POST /api/issue` `{url}` -> runs status → step → wait (12 s) →
+  return-ticket step (retry on "too fast") → status and returns
+  `{ok, key, minutes_left, return_ticket, logs, ...}`.
   If a key already exists it returns it immediately from `/session/status`.
 - `POST /api/fetch` `{url, interval, max_wait}` -> starts a polling job,
   `GET /api/job?id=<job_id>` returns `{done, state, key, error, logs}`.
@@ -82,7 +88,8 @@ Linkvertise bit set with `checkpointCount = 1`) works with `service=1`.
 
 ```
 python test_tool.py       # offline parsing/AES/payload/return-ticket tests
-                          # + live dummy-ticket probe + HTTP smoke test
+                          # + cooldown/retry unit test + HTTP smoke test
+                          # + live dummy-ticket probe
 python test_tool_live.py  # live end-to-end HTTP API test; pass a URL:
                           #   python test_tool_live.py "https://auth.platorelay.com/a?d=..."
 ```
@@ -108,11 +115,24 @@ Live evidence captured on 2026-12-20 (outputs in `D:\ios\retstep_out.txt`,
   executed under Node with WebCrypto and produce/parse the exact same
   encrypted payload and return ticket.
 
-Note: a second fresh ticket was not available after the first was consumed,
-so the hosted page's end-to-end click flow itself was not re-run in a
-browser after deployment; its request sequence, AES-CTR helper, and return
-ticket parser match the verified probe code and were checked byte-for-byte
-in Node.
+- Cooldown measurement on the next fresh 552-char ticket (user's hosted-page
+  test at 10:45 returned "finishing checkpoints too fast" on step 2):
+  `D:\ios\probe_cooldown.py` got `status KEY_NOT_FOUND`, `completed=0`;
+  step 1 returned a 574-char signed return ticket; step 2 at
+  step1+0.0s -> `{"success":false,"message":"you are finishing
+  checkpoints too fast, please slow down."}`; step 2 retried at
+  step1+10.8s -> `{"success":true,"data":{"url":"about:blank"}}`;
+  `GET /session/status` then returned `FREE_<32 hex>` on the original
+  ticket with `minutesLeft=1439` (total 12.7 s).
+- `server.issue_key` cooldown/retry logic is unit-tested with the live
+  timings (12 s first wait, 10 s retry on "too fast"); `/api/check`,
+  `/api/issue`, `/api/fetch` HTTP endpoints were run against an
+  already-issued ticket and returned the key. The hosted page's JS
+  (AES-CTR payload + return-ticket parser + wait/retry loop) was executed
+  under Node WebCrypto; the hosted-page click path itself was not re-run
+  in a browser after the cooldown fix because the fresh ticket was
+  consumed by the measurement, but it sends the exact same calls with the
+  same timings.
 
 ## Keeping it working after a patch
 
