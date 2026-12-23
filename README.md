@@ -3,7 +3,10 @@
 Web tool that issues the key for a fresh Platoboost checkpoint URL
 (`https://auth.platorelay.com/a?d=...`) automatically, straight from the
 browser or a tiny local Python server — pure HTTP to Platoboost's own API,
-no Playwright, no provider page, no captcha/popup hunting.
+no Playwright. Unlocked sessions need no provider page; if Platoboost marks
+a session as locked (`account-unlock-required`), complete one Google/Discord
+unlock in your own browser and paste its 43-char proof (or `oauth.result`
+JSON) into the tool (see "Locked sessions" below).
 
 ## Run
 
@@ -43,6 +46,11 @@ fresh 553-char ticket:
      `{"events":[{"event":0,"data":{"time":<ms>,"length":0}}],"codecProof":{}}`;
      key = charcodes of `ticket[1:17]`, IV = charcodes of `ticket[17:33]`
    - `captcha: ""` and `resolved: false` are accepted by the live API.
+   - Locked sessions (`metadata.enableLocking = true`) reject this first
+     step with `{"success":false,"code":"account-unlock-required",
+     "providers":["google","discord"],...}`. A valid 43-char OAuth proof
+     sent in the step 1 body as `"discordUnlock"` or `"googleUnlock"`
+     unlocks it; do not send both. Step 2 does not take the proof.
    For service 1 (Linkvertise) the response is a `link-to.net/...` URL
    whose `r=` parameter is base64 of
    `https://auth.platorelay.com/a?d=<new return ticket>`. That return
@@ -63,12 +71,77 @@ The tool posts the returned `FREE_...` key in the page/log. Ticket and key
 are bearer credentials — never commit a live ticket; the live tests read
 the URL from an env var/argv.
 
+## Locked sessions (`account-unlock-required`) — verified 2026-12-23
+
+A fresh 528-char Dec 23 ticket reported `enableLocking: true`,
+`completed: 0`, `activeRevenueProfile {mode: 1, checkpointCount: 1,
+service: 3}`. `PUT /api/session/step` with `service=1`, `2`, or `3` and no
+proof all returned:
+
+```
+{"success":false,"code":"account-unlock-required","providers":["google","discord"],
+ "message":"Please verify with Google or Discord to unlock this session."}
+```
+
+Dummy-value probes confirmed the body fields: `googleUnlock` -> "Google
+verification expired or already used", `discordUnlock` -> "Discord
+verification expired or already used", both together -> "Use one account
+verification at a time." A real proof comes from the site's own OAuth flow
+(seen in the live bundle):
+`POST /api/session/{provider}/start {ticket, secret}` (needs
+`Origin/Referer: https://auth.platorelay.com`) -> `{flow, url}` -> provider
+login -> `/oauth-return/` -> `POST /api/session/{provider}/complete
+{ticket, flow, secret, captcha, code}` -> 43-char `data.proof`. The page
+stores it in `sessionStorage["oauth.result"]` (`{ticket, provider, proof,
+selectedPlatform, created}`, 300 s TTL) and normally consumes it immediately
+in the step request.
+
+The login itself (Google/Discord + Turnstile on `/oauth-return/`) is not
+automated here; the tool accepts the proof instead. To capture it before the
+app consumes it:
+
+1. Open the fresh checkpoint link in Chrome, click **Continue**, and when
+   **Unlock your session** appears, open DevTools Console (F12) and run:
+
+   ```js
+   (()=>{const o=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(this===sessionStorage&&k==='oauth.pending'){const p=JSON.parse(v);p.selectedPlatform='linkvertise';p.returnUrl='https://auth.platorelay.com/api';v=JSON.stringify(p)}return o.call(this,k,v)}})()
+   ```
+
+   This forces the Linkvertise branch (`selectedPlatform='linkvertise'`)
+   and rewrites `oauth.pending.returnUrl` to the harmless same-origin `/api`
+   JSON endpoint, so `/oauth-return/` parks `oauth.result` there instead of
+   returning to the app, which would consume it. (On the fresh Dec 23 ticket
+   the unlock modal otherwise carried `selectedPlatform='lootlinks'` and
+   redirected to `links.lootlabs.gg`, whose opaque `data` blob has no
+   decoded return ticket.)
+2. Click **Continue with Discord** (or Google) and finish sign-in. The tab
+   lands on `{"online":true,...}`.
+3. In that tab's Console run
+   `copy(sessionStorage.getItem('oauth.result'))` and paste the clipboard
+   into the tool's unlock-proof box (provider auto-detected from the JSON).
+4. The tool sends the proof as `discordUnlock`/`googleUnlock` with step 1
+   only, `service=1`, extracts the Linkvertise return ticket from `r=`,
+   waits 12 s, runs step 2 on the return ticket, and polls status.
+
+Verified live end-to-end on 2026-12-23 with that captured Discord proof
+(used ~114 s after creation): step 1 with proof + `service=1` returned a
+`link-to.net` URL with a 520-char signed return ticket; step 2 after 12 s ->
+`about:blank`; status returned `FREE_<32 hex>` with `minutesLeft=1439`.
+No live ticket/proof/key values are stored in this repo.
+
+The local API and both pages accept `proof` as either the raw 43-char value
+(select Google/Discord as provider) or the whole pasted `oauth.result` JSON
+(provider and ticket are then detected and the ticket is checked against the
+URL).
+
 ## Which providers work
 
-- `service=1` (Linkvertise bit): verified live end-to-end (steps 1–5 above).
+- `service=1` (Linkvertise bit): verified live end-to-end (steps 1–5 above),
+  including a locked Dec 23 session with a Discord unlock proof.
 - `service=2` (LootLabs/LootLinks): step returns a `links.lootlabs.gg/s...`
   URL with opaque encrypted `data`, no decoded return ticket yet — not
-  automated by this tool.
+  automated by this tool. The Dec 23 unlock modal selected LootLabs by
+  default; this tool uses `service=1` and the proof instead.
 - `service=4` (Workink): not implemented.
 
 The tested keysystem profile (`activeRevenueProfile.service = 3`, i.e.
@@ -77,10 +150,14 @@ Linkvertise bit set with `checkpointCount = 1`) works with `service=1`.
 ## API endpoints (local server)
 
 - `POST /api/check` `{url}` -> one-shot status + metadata summary.
-- `POST /api/issue` `{url}` -> runs status → step → wait (12 s) →
-  return-ticket step (retry on "too fast") → status and returns
-  `{ok, key, minutes_left, return_ticket, logs, ...}`.
-  If a key already exists it returns it immediately from `/session/status`.
+- `POST /api/issue` `{url, proof?, provider?}` -> runs status → step →
+  wait (12 s) → return-ticket step (retry on "too fast") → status and
+  returns `{ok, key, minutes_left, return_ticket, logs, unlock_required,
+  ...}`. `proof` is optional: raw 43-char OAuth proof or pasted
+  `oauth.result` JSON; `provider` is `auto`, `google`, or `discord`
+  (required for a raw proof). If a key already exists it returns it
+  immediately from `/session/status`. On a locked session without a proof
+  it stops early with `unlock_required: true` and instructions.
 - `POST /api/fetch` `{url, interval, max_wait}` -> starts a polling job,
   `GET /api/job?id=<job_id>` returns `{done, state, key, error, logs}`.
 
@@ -88,10 +165,14 @@ Linkvertise bit set with `checkpointCount = 1`) works with `service=1`.
 
 ```
 python test_tool.py       # offline parsing/AES/payload/return-ticket tests
-                          # + cooldown/retry unit test + HTTP smoke test
-                          # + live dummy-ticket probe
+                          # + unlock proof parsing/step-payload tests
+                          # + cooldown/retry + step1-only proof + locked
+                          #   early-stop + proof/ticket mismatch unit tests
+                          # + HTTP smoke test + live dummy-ticket probe
 python test_tool_live.py  # live end-to-end HTTP API test; pass a URL:
                           #   python test_tool_live.py "https://auth.platorelay.com/a?d=..."
+                          # locked session: add proof [provider] args or env
+                          #   PLATOBOOST_PROOF / PLATOBOOST_PROVIDER
 ```
 
 `test_tool.py` uses `cryptography` only to independently decrypt and
@@ -114,6 +195,17 @@ Live evidence captured on 2026-12-20 (outputs in `D:\ios\retstep_out.txt`,
   key already existed); the browser JS helpers in `docs/index.html` were
   executed under Node with WebCrypto and produce/parse the exact same
   encrypted payload and return ticket.
+
+- Locked-session evidence (2026-12-23, scratch outputs in `D:\ios\`):
+  `probe_step_dec23_out.txt` (service 1/2/3 rejected
+  `account-unlock-required`), `probe_unlock_dummy_out.txt` (proof body keys
+  + single-provider rule), `probe_schema_cors_out.txt` (start/authorize/
+  complete schema + CORS), `probe_oauth_out.txt` (OAuth route map and
+  bundle hash), and the captured-proof issuance run: `/oauth-return/` stored
+  a 43-char Discord `oauth.result` on the parked `/api` page; step 1 with
+  `discordUnlock` + `service=1` returned a `link-to.net` URL (520-char
+  return ticket); step 2 after 12 s -> `about:blank`; status returned
+  `FREE_<32 hex>` (`minutesLeft=1439`).
 
 - Cooldown measurement on the next fresh 552-char ticket (user's hosted-page
   test at 10:45 returned "finishing checkpoints too fast" on step 2):

@@ -6,6 +6,13 @@
  body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:24px;max-width:860px;background:#0f1115;color:#e6e9ee}
  h1{font-size:20px} .sub{color:#9aa3ad;font-size:13px;margin-bottom:16px;line-height:1.45}
  textarea{width:100%;height:84px;background:#171a20;color:#e6e9ee;border:1px solid #333;border-radius:8px;padding:10px}
+ textarea#proof{height:64px;margin-top:8px}
+ select{background:#171a20;color:#e6e9ee;border:1px solid #333;border-radius:6px;padding:5px 8px;margin-left:6px}
+ .lbl{display:block;margin-top:12px;font-size:13px;color:#9aa3ad}
+ .row{margin:8px 0 0;font-size:13px;color:#9aa3ad}
+ details{margin:10px 0;font-size:13px;color:#b9c2cc;background:#0a0c0f;border:1px solid #262b33;border-radius:8px;padding:10px 12px}
+ details pre{white-space:pre-wrap;background:#171a20;border:1px solid #333;border-radius:6px;padding:8px;font-size:12px;color:#e6e9ee}
+ details code{color:#e6e9ee}
  button{background:#2f6fed;color:#fff;border:0;border-radius:8px;padding:9px 16px;margin:10px 8px 10px 0;cursor:pointer;font-size:14px}
  button.alt{background:#39404d} button:disabled{opacity:.5;cursor:wait}
  #keybox{display:none;margin-top:16px;padding:14px;border:1px solid #2e7d32;border-radius:8px;background:#10231a}
@@ -19,9 +26,25 @@
 The page runs Platoboost's own API sequence from your browser: status → metadata →
 <code>PUT /session/step</code> (gets a signed return ticket from the Linkvertise
 URL) → <code>PUT /session/step</code> on that return ticket → status, and shows
-the <code>FREE_...</code> key. No Playwright, no provider page, no popup/captcha
-needed. The ticket never leaves your browser except to Platoboost's own API.</div>
+the <code>FREE_...</code> key. No Playwright and no provider page are needed for
+unlocked sessions. If Platoboost answers <code>account-unlock-required</code>
+(locked session), complete the Google/Discord unlock once in a browser and paste
+its 43-char proof (or <code>oauth.result</code> JSON) below. Tickets/proofs are
+sent only to Platoboost's own API.</div>
 <textarea id="url" placeholder="https://auth.platorelay.com/a?d=..."></textarea>
+<label class="lbl" for="proof">Unlock proof (optional — only if step 1 says account-unlock-required)</label>
+<textarea id="proof" placeholder="Paste the 43-char proof or the whole oauth.result JSON"></textarea>
+<div class="row"><label for="provider">Provider:</label>
+<select id="provider"><option value="auto">Auto (from JSON)</option><option value="discord">Discord</option><option value="google">Google</option></select></div>
+<details><summary>How to get the unlock proof (locked session only)</summary>
+<ol>
+<li>Open the fresh checkpoint link in a Chrome tab and click <b>Continue</b>.</li>
+<li>When <b>Unlock your session</b> appears, open DevTools Console (F12) and run:<pre>(()=&gt;{const o=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(this===sessionStorage&amp;&amp;k==='oauth.pending'){const p=JSON.parse(v);p.selectedPlatform='linkvertise';p.returnUrl='https://auth.platorelay.com/api';v=JSON.stringify(p)}return o.call(this,k,v)}})()</pre></li>
+<li>Click <b>Continue with Discord</b> (or Google) and finish sign-in. The tab lands on <code>{"online":true,...}</code>.</li>
+<li>In that tab's Console run <code>copy(sessionStorage.getItem('oauth.result'))</code> and paste the clipboard into the proof box above.</li>
+</ol>
+<p class="sub">The console hook forces the Linkvertise branch and parks the proof on <code>/api</code> so it is not consumed before you copy it.</p>
+</details>
 <div>
  <button id="issue">Issue key (automatic)</button>
  <button id="check" class="alt">Check status</button>
@@ -109,14 +132,34 @@ async function aesCtrHex(ticket,keyStart,keyEnd,ivStart,ivEnd,plaintext){
   const enc=await crypto.subtle.encrypt({name:"AES-CTR",counter:iv,length:32},key,new TextEncoder().encode(plaintext));
   return Array.from(new Uint8Array(enc),b=>b.toString(16).padStart(2,"0")).join("");
 }
-async function buildStepPayload(ticket){
+function parseProofInput(raw,providerChoice,ticket){
+  raw=String(raw||"").trim();
+  if(!raw) return null;
+  let prov=String(providerChoice||"auto").toLowerCase();
+  if(prov==="auto") prov="";
+  let proofTicket=null;
+  if(raw.startsWith("{")){
+    let o;
+    try{o=JSON.parse(raw);}catch(e){throw new Error("proof JSON is not valid JSON");}
+    raw=String(o.proof||"").trim();
+    if(!prov&&o.provider) prov=String(o.provider).toLowerCase();
+    if(o.ticket) proofTicket=String(o.ticket);
+  }
+  if(!/^[A-Za-z0-9_-]{43}$/.test(raw)) throw new Error("proof must be the 43-character unlock value (or the pasted oauth.result JSON)");
+  if(prov!=="google"&&prov!=="discord") throw new Error("select the provider (Google/Discord) for a raw proof, or paste the full oauth.result JSON");
+  if(proofTicket&&proofTicket!==ticket) throw new Error("this proof was issued for a different ticket/link");
+  return {provider:prov,proof:raw};
+}
+async function buildStepPayload(ticket,unlock){
   if(ticket.length<33) throw new Error("ticket too short for step payload");
   const now=Date.now();
   const metaPlain=JSON.stringify({browserInfo:[]});
   const streamPlain=JSON.stringify({events:[{event:0,data:{time:now,length:0}}],codecProof:{}});
   const meta=await aesCtrHex(ticket,0,16,16,32,metaPlain);
   const stream=await aesCtrHex(ticket,1,17,17,33,streamPlain);
-  return {captcha:"",meta,stream,resolved:false};
+  const body={captcha:"",meta,stream,resolved:false};
+  if(unlock) body[unlock.provider==="google"?"googleUnlock":"discordUnlock"]=unlock.proof;
+  return body;
 }
 function returnTicketFromStep(stepResp){
   if(!stepResp||!stepResp.success) return null;
@@ -169,10 +212,19 @@ $('issue').onclick=async()=>{
     const meta=await apiGet(base,"/session/metadata",ticket);
     addLog('state: '+summarize(meta));
 
+    const unlock=parseProofInput($('proof').value,$('provider').value,ticket);
+    if(unlock) addLog('unlock proof provided ('+unlock.provider+', 43 chars) for step 1');
+
     const service=1; // Linkvertise branch returns the signed return ticket in ?r=
     addLog('step 1/2: requesting signed return ticket...');
-    const step1=await apiPutStep(base,ticket,service,await buildStepPayload(ticket));
+    const step1=await apiPutStep(base,ticket,service,await buildStepPayload(ticket,unlock));
     addLog('step 1 response: '+JSON.stringify(step1).slice(0,500));
+    if(step1&&!step1.success&&step1.code==="account-unlock-required"){
+      const providers=(step1.providers||["google","discord"]).join("/");
+      addLog('step 1 blocked: account unlock required ('+providers+')','err');
+      addLog('Complete Google/Discord unlock once in a browser tab, paste the 43-char proof or oauth.result JSON above (see the unlock steps), and click Issue key again.','err');
+      return;
+    }
     let returnTicket=returnTicketFromStep(step1);
 
     if(!returnTicket){

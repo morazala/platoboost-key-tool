@@ -48,6 +48,31 @@ for field, ks, ke, is_, ie, want in [
     plain = dec.update(bytes.fromhex(body[field])) + dec.finalize()
     assert json.loads(plain.decode()) == want, (field, plain)
 assert body["captcha"] == "" and body["resolved"] is False
+assert "discordUnlock" not in body and "googleUnlock" not in body
+
+# unlock proof parsing + step payload fields (Dec 23 locked sessions)
+PROOF = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE"  # 43 chars, dummy
+assert len(PROOF) == 43
+assert server.parse_unlock_proof("", "auto") == (None, None, None)
+assert server.parse_unlock_proof(PROOF, "discord") == ("discord", PROOF, None)
+assert server.parse_unlock_proof(PROOF, "Google") == ("google", PROOF, None)
+proof_json = json.dumps({"ticket": T, "provider": "discord", "proof": PROOF,
+                         "selectedPlatform": "linkvertise", "created": 1})
+assert server.parse_unlock_proof(proof_json, "auto") == ("discord", PROOF, T)
+for bad_args in [("short", "discord"), (PROOF, "auto"), ("{bad json", "auto"),
+                 (PROOF, "github")]:
+    try:
+        server.parse_unlock_proof(*bad_args)
+        raise AssertionError(f"accepted bad proof args {bad_args}")
+    except ValueError:
+        pass
+body_d = server.build_step_payload(T, now_ms=1700000000000, proof=PROOF,
+                                   provider="discord")
+assert body_d["discordUnlock"] == PROOF and "googleUnlock" not in body_d
+body_g = server.build_step_payload(T, now_ms=1700000000000,
+                                   proof=proof_json, provider="auto")
+assert body_g["discordUnlock"] == PROOF and "googleUnlock" not in body_g
+print("unlock proof parsing/payload checks OK")
 
 # extract_return_ticket: decode Linkvertise r=<base64 return url>
 rt = "RT_" + ("Z" * 60)
@@ -84,7 +109,8 @@ def fake_metadata(_base, _ticket):
     return {"success": True, "data": {"completed": 0}}
 
 
-def fake_step(_base, _ticket, service=1, now_ms=None):
+def fake_step(_base, _ticket, service=1, now_ms=None, proof=None,
+              provider=None):
     fake_calls["step"] += 1
     if fake_calls["step"] == 1:
         inner = "https://auth.platorelay.com/a?d=" + ("R" * 60)
@@ -108,6 +134,86 @@ assert res["ok"] and res["key"] == "FREE_test", res
 assert fake_delays == [12.0, 10.0], fake_delays
 print("issue_key cooldown/retry test OK (delays:", fake_delays, ")")
 
+# issue_key with unlock proof: proof goes on step 1 only, never step 2.
+T_ORIG = "P" * 60
+T_RET = "Q" * 60
+proof_calls = []
+
+
+def fake_status_proof(_base, ticket):
+    if len(proof_calls) >= 2:
+        return {"success": True, "data": {"key": "FREE_proof", "minutesLeft": 100}}
+    return {"success": True, "data": {"key": "KEY_NOT_FOUND", "minutesLeft": 0}}
+
+
+def fake_step_proof(_base, ticket, service=1, now_ms=None, proof=None,
+                    provider=None):
+    proof_calls.append({"ticket": ticket, "proof": proof,
+                        "provider": provider})
+    if ticket == T_ORIG:
+        inner = "https://auth.platorelay.com/a?d=" + T_RET
+        enc = base64.b64encode(inner.encode()).decode()
+        return {"success": True, "data": {
+            "url": "https://link-to.net/1/2/dynamic/?r="
+                   + urllib.parse.quote(enc, safe="")}}
+    return {"success": True, "data": {"url": "about:blank"}}
+
+
+with mock.patch.object(server, "status_once", fake_status_proof), \
+        mock.patch.object(server, "metadata_once", fake_metadata), \
+        mock.patch.object(server, "api_put_step", fake_step_proof), \
+        mock.patch.object(server.time, "sleep", lambda _s: None):
+    res = server.issue_key("https://auth.platorelay.com", T_ORIG,
+                           proof=PROOF, provider="discord",
+                           step2_delay=0, step2_retry_delay=0,
+                           poll_attempts=1, poll_interval=0)
+assert res["ok"] and res["key"] == "FREE_proof", res
+assert len(proof_calls) == 2, proof_calls
+assert proof_calls[0] == {"ticket": T_ORIG, "proof": PROOF,
+                          "provider": "discord"}, proof_calls[0]
+assert proof_calls[1]["proof"] is None and proof_calls[1]["provider"] is None
+print("issue_key unlock-proof step1-only test OK")
+
+# issue_key stops early with an actionable message on account-unlock-required.
+locked_calls = []
+
+
+def fake_status_notfound(_base, _ticket):
+    return {"success": True, "data": {"key": "KEY_NOT_FOUND", "minutesLeft": 0}}
+
+
+def fake_step_locked(_base, _ticket, service=1, now_ms=None, proof=None,
+                     provider=None):
+    locked_calls.append(1)
+    return {"success": False, "code": "account-unlock-required",
+            "providers": ["google", "discord"],
+            "message": "Please verify with Google or Discord to unlock "
+                       "this session."}
+
+
+with mock.patch.object(server, "status_once", fake_status_notfound), \
+        mock.patch.object(server, "metadata_once", fake_metadata), \
+        mock.patch.object(server, "api_put_step", fake_step_locked), \
+        mock.patch.object(server.time, "sleep", lambda _s: None):
+    res = server.issue_key("https://auth.platorelay.com", "A" * 60,
+                           poll_attempts=1, poll_interval=0)
+assert res["ok"] is False and res["unlock_required"] is True, res
+assert "account-unlock-required" in (res["error"] or ""), res
+assert len(locked_calls) == 1, locked_calls
+assert any("proof" in line for line in res["logs"]), res["logs"]
+print("issue_key account-unlock-required early-stop test OK")
+
+# proof minted for another ticket is rejected before any network call.
+mismatch = json.dumps({"ticket": T_RET, "provider": "discord",
+                       "proof": PROOF})
+with mock.patch.object(server, "status_once", fake_status_notfound), \
+        mock.patch.object(server, "api_put_step", fake_step_locked):
+    res = server.issue_key("https://auth.platorelay.com", T_ORIG,
+                           proof=mismatch, provider="auto")
+assert res["ok"] is False and "different ticket" in (res["error"] or ""), res
+assert len(locked_calls) == 1, locked_calls  # no extra step call
+print("issue_key proof/ticket mismatch guard OK")
+
 # HTTP server smoke test (in-process thread, ephemeral port)
 from http.server import ThreadingHTTPServer
 httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
@@ -126,6 +232,15 @@ try:
     with urllib.request.urlopen(req, timeout=15) as r:
         out = json.loads(r.read().decode())
         assert out["key"] is None and "invalid payload" in out["metadata_summary"], out
+    # /api/issue forwards proof/provider and rejects a bad proof offline.
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/issue",
+        data=json.dumps({"url": "https://auth.platorelay.com/a?d=" + "A" * 60,
+                         "proof": "too-short", "provider": "discord"}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=15) as r:
+        out = json.loads(r.read().decode())
+        assert out["ok"] is False and "43-character" in out["error"], out
     print("HTTP smoke test OK")
 finally:
     httpd.shutdown()

@@ -24,6 +24,12 @@ import urllib.request
 URL = os.environ.get("PLATOBOOST_URL") or (
     sys.argv[1] if len(sys.argv) > 1 else
     "https://auth.platorelay.com/a?d=abc123dummy")
+# Optional for locked sessions: raw 43-char proof or oauth.result JSON,
+# plus provider (auto|google|discord; required for a raw proof).
+PROOF = os.environ.get("PLATOBOOST_PROOF") or (
+    sys.argv[2] if len(sys.argv) > 2 else "")
+PROVIDER = os.environ.get("PLATOBOOST_PROVIDER") or (
+    sys.argv[3] if len(sys.argv) > 3 else "auto")
 
 PORT = 8791
 BASE = f"http://127.0.0.1:{PORT}"
@@ -75,7 +81,8 @@ try:
         assert "completed=" in chk["metadata_summary"], chk
 
     print("== /api/issue (status -> step -> return step -> status) ==")
-    iss = post("/api/issue", {"url": URL}, timeout=120)
+    iss = post("/api/issue", {"url": URL, "proof": PROOF,
+                              "provider": PROVIDER}, timeout=120)
     for line in iss.get("logs", []):
         print(" ", line)
     print("issue ok:", iss.get("ok"), "| key:", iss.get("key"),

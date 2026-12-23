@@ -4,8 +4,10 @@
 Input: a fresh Platoboost/LootLabs checkpoint URL like
        https://auth.platorelay.com/a?d=<ticket>[&hash=<h>]
 
-Verified live flow (client 8.2.3, 2026-12-20) -- pure HTTP, no browser
-automation, no captcha/provider page:
+Verified live flow (client 8.2.3, 2026-12-20 and 2026-12-23) -- pure HTTP,
+no browser automation. Unlocked sessions need no provider page; locked
+sessions (enableLocking) require one Google/Discord OAuth unlock completed
+in a real browser and its 43-char proof passed to step 1:
 
   1. GET  /api/session/status?ticket=<ticket>
        -> KEY_NOT_FOUND until the session is whitelisted / a key exists.
@@ -13,7 +15,9 @@ automation, no captcha/provider page:
        -> state diagnostics: completed, activeRevenueProfile{mode,
           service, checkpointCount}, ...
   3. PUT  /api/session/step?ticket=<ticket>&service=1
-       Body JSON: {captcha, meta, stream, resolved}.
+       Body JSON: {captcha, meta, stream, resolved} plus, for locked
+       sessions (code "account-unlock-required"), a 43-char OAuth proof:
+       "googleUnlock": "<proof>" or "discordUnlock": "<proof>".
        - meta   = AES-128-CTR(hex) of {"browserInfo":[]} keyed by
                   ticket[0:16] (key) / ticket[16:32] (IV)
        - stream = AES-128-CTR(hex) of the event JSON keyed by
@@ -58,6 +62,9 @@ CLIENT_HEADERS = {
 }
 
 SERVICE_NAMES = {1: "Linkvertise", 2: "LootLabs/LootLinks", 4: "Workink"}
+PROOF_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+UNLOCK_PROVIDERS = ("google", "discord")
+PROOF_FIELDS = {"google": "googleUnlock", "discord": "discordUnlock"}
 
 
 # ---------------------------------------------------------------- parsing
@@ -76,6 +83,46 @@ def parse_ticket(url):
     base = f"{parts.scheme}://{parts.netloc}" if parts.netloc else \
         "https://auth.platorelay.com"
     return base, ticket, hash_value
+
+
+def parse_unlock_proof(proof, provider=None):
+    """Parse a raw 43-char OAuth proof or a pasted oauth.result JSON.
+
+    Returns (provider, proof, ticket_or_None); (None, None, None) if empty.
+    """
+    if proof is None:
+        raw = ""
+    elif isinstance(proof, str):
+        raw = proof.strip()
+    else:
+        raise ValueError("unlock proof must be text")
+    prov = None
+    if isinstance(provider, str):
+        prov = provider.strip().lower()
+        if prov in ("", "auto"):
+            prov = None
+    ticket = None
+    if not raw:
+        return None, None, None
+    if raw.startswith("{"):
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            raise ValueError("unlock proof JSON is not valid JSON")
+        if not isinstance(obj, dict):
+            raise ValueError("unlock proof JSON must be an object")
+        raw = str(obj.get("proof") or "").strip()
+        if not prov:
+            prov = str(obj.get("provider") or "").strip().lower() or None
+        if obj.get("ticket"):
+            ticket = str(obj["ticket"])
+    if not PROOF_RE.match(raw):
+        raise ValueError("unlock proof must be the 43-character value "
+                         "(or the pasted oauth.result JSON)")
+    if prov not in UNLOCK_PROVIDERS:
+        raise ValueError("unlock provider is required for a raw proof: "
+                         "select google or discord (or paste oauth.result JSON)")
+    return prov, raw, ticket
 
 
 # ---------------------------------------------------------------- AES-128-CTR
@@ -164,8 +211,14 @@ def aes128_ctr(key, iv, data):
     return bytes(out)
 
 
-def build_step_payload(ticket, now_ms=None):
-    """Build the browser-compatible JSON body for PUT /session/step."""
+def build_step_payload(ticket, now_ms=None, proof=None, provider=None):
+    """Build the browser-compatible JSON body for PUT /session/step.
+
+    `proof` is optional: a raw 43-char OAuth unlock proof or the pasted
+    oauth.result JSON; it becomes googleUnlock/discordUnlock for step 1.
+    """
+    proof_provider, proof_value, _proof_ticket = parse_unlock_proof(
+        proof, provider)
     if len(ticket) < 33:
         raise ValueError("ticket too short for step payload")
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
@@ -182,12 +235,15 @@ def build_step_payload(ticket, now_ms=None):
     }
     stream_plain = json.dumps(stream_obj, separators=(",", ":"))
     stream_hex = aes128_ctr(key2, iv2, stream_plain.encode()).hex()
-    return {
+    payload = {
         "captcha": "",
         "meta": meta_hex,
         "stream": stream_hex,
         "resolved": False,
     }
+    if proof_value:
+        payload[PROOF_FIELDS[proof_provider]] = proof_value
+    return payload
 
 
 # ---------------------------------------------------------------- API calls
@@ -212,8 +268,10 @@ def api_get(base, path, ticket, timeout=30):
         raise RuntimeError(f"network error calling {path}: {e}")
 
 
-def api_put_step(base, ticket, service=1, now_ms=None, timeout=30):
-    payload = build_step_payload(ticket, now_ms=now_ms)
+def api_put_step(base, ticket, service=1, now_ms=None, timeout=30,
+                 proof=None, provider=None):
+    payload = build_step_payload(ticket, now_ms=now_ms,
+                                 proof=proof, provider=provider)
     query = urllib.parse.urlencode({"ticket": ticket, "service": service})
     headers = dict(CLIENT_HEADERS)
     headers["Content-Type"] = "application/json"
@@ -295,6 +353,8 @@ def summarize_metadata(meta_resp):
         bits.append(f"completedTasks={data.get('completedTasks')}")
     if data.get("larp"):
         bits.append("anti-bot (larp) branch")
+    if data.get("enableLocking"):
+        bits.append("OAuth unlock enabled (proof needed for locked step 1)")
     return "; ".join(bits) if bits else "no active profile reported"
 
 
@@ -302,7 +362,7 @@ def summarize_metadata(meta_resp):
 
 def issue_key(base, ticket, service=1, poll_attempts=8, poll_interval=0.5,
               now_ms=None, step2_delay=12.0, step2_retry_delay=10.0,
-              step2_retries=3):
+              step2_retries=3, proof=None, provider=None):
     """Run status -> step -> wait -> step(return ticket) -> status.
 
     The live API rejects an instant second checkpoint with
@@ -318,6 +378,7 @@ def issue_key(base, ticket, service=1, poll_attempts=8, poll_interval=0.5,
         "ok": False, "key": None, "minutes_left": None,
         "return_ticket": None, "logs": logs, "error": None,
         "status": None, "step1": None, "step2": None,
+        "unlock_required": False,
     }
 
     def log(text):
@@ -345,6 +406,19 @@ def issue_key(base, ticket, service=1, poll_attempts=8, poll_interval=0.5,
         result["error"] = "ticket too short"
         log(result["error"])
         return result
+    try:
+        proof_provider, proof_value, proof_ticket = parse_unlock_proof(
+            proof, provider)
+    except ValueError as e:
+        result["error"] = str(e)
+        log(result["error"])
+        return result
+    if proof_ticket and proof_ticket != ticket:
+        result["error"] = "unlock proof belongs to a different ticket/link"
+        log(result["error"])
+        return result
+    if proof_value:
+        log(f"unlock proof provided ({proof_provider}, 43 chars) for step 1")
 
     try:
         st = status_once(base, ticket)
@@ -375,7 +449,8 @@ def issue_key(base, ticket, service=1, poll_attempts=8, poll_interval=0.5,
 
     # Step 1: obtain the signed return ticket from the Linkvertise URL.
     try:
-        step1 = api_put_step(base, ticket, service=service, now_ms=now_ms)
+        step1 = api_put_step(base, ticket, service=service, now_ms=now_ms,
+                             proof=proof_value, provider=proof_provider)
     except Exception as e:
         result["error"] = str(e)
         log(f"step 1 failed: {e}")
@@ -384,6 +459,18 @@ def issue_key(base, ticket, service=1, poll_attempts=8, poll_interval=0.5,
     if not step1.get("success"):
         msg = step1.get("message", "unknown error")
         log(f"step 1 rejected: {msg}")
+        if step1.get("code") == "account-unlock-required":
+            result["unlock_required"] = True
+            providers = step1.get("providers") or list(UNLOCK_PROVIDERS)
+            result["error"] = (
+                "account-unlock-required: complete Google or Discord unlock "
+                "once in a browser, paste the 43-char proof (or the "
+                "oauth.result JSON) into the unlock proof field, and retry")
+            log("account unlock required (providers: "
+                + ", ".join(str(p) for p in providers) + ")")
+            log("get the proof with the browser unlock steps shown in "
+                "the page help, then issue again")
+            return result
         # Maybe the key was created meanwhile; fall through to polling.
     else:
         url = (step1.get("data") or {}).get("url") or ""
@@ -560,6 +647,13 @@ INDEX_HTML = """<!doctype html>
  body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:24px;max-width:860px;background:#0f1115;color:#e6e9ee}
  h1{font-size:20px} .sub{color:#9aa3ad;font-size:13px;margin-bottom:16px;line-height:1.45}
  textarea{width:100%;height:84px;background:#171a20;color:#e6e9ee;border:1px solid #333;border-radius:8px;padding:10px}
+ textarea#proof{height:64px;margin-top:8px}
+ select{background:#171a20;color:#e6e9ee;border:1px solid #333;border-radius:6px;padding:5px 8px;margin-left:6px}
+ .lbl{display:block;margin-top:12px;font-size:13px;color:#9aa3ad}
+ .row{margin:8px 0 0;font-size:13px;color:#9aa3ad}
+ details{margin:10px 0;font-size:13px;color:#b9c2cc;background:#0a0c0f;border:1px solid #262b33;border-radius:8px;padding:10px 12px}
+ details pre{white-space:pre-wrap;background:#171a20;border:1px solid #333;border-radius:6px;padding:8px;font-size:12px;color:#e6e9ee}
+ details code{color:#e6e9ee}
  button{background:#2f6fed;color:#fff;border:0;border-radius:8px;padding:9px 16px;margin:10px 8px 10px 0;cursor:pointer;font-size:14px}
  button.alt{background:#39404d} button:disabled{opacity:.5;cursor:wait}
  #keybox{display:none;margin-top:16px;padding:14px;border:1px solid #2e7d32;border-radius:8px;background:#10231a}
@@ -572,9 +666,24 @@ INDEX_HTML = """<!doctype html>
 <div class="sub">Paste a fresh checkpoint URL (<code>auth.platorelay.com/a?d=...</code>).
 The tool runs Platoboost's own API sequence — status, metadata, step (gets a
 signed return ticket), step on that return ticket, status — and shows the
-<code>FREE_...</code> key. No Playwright, no provider page, no popup/captcha
-needed. The ticket stays between your browser and Platoboost's API.</div>
+<code>FREE_...</code> key. No Playwright and no provider page are needed for
+unlocked sessions. If Platoboost answers <code>account-unlock-required</code>
+(locked session), complete the Google/Discord unlock once in a browser and
+paste its 43-char proof (or <code>oauth.result</code> JSON) below.</div>
 <textarea id="url" placeholder="https://auth.platorelay.com/a?d=..."></textarea>
+<label class="lbl" for="proof">Unlock proof (optional — only if step 1 says account-unlock-required)</label>
+<textarea id="proof" placeholder="Paste the 43-char proof or the whole oauth.result JSON"></textarea>
+<div class="row"><label for="provider">Provider:</label>
+<select id="provider"><option value="auto">Auto (from JSON)</option><option value="discord">Discord</option><option value="google">Google</option></select></div>
+<details><summary>How to get the unlock proof (locked session only)</summary>
+<ol>
+<li>Open the fresh checkpoint link in a Chrome tab and click <b>Continue</b>.</li>
+<li>When <b>Unlock your session</b> appears, open DevTools Console (F12) and run:<pre>(()=&gt;{const o=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(this===sessionStorage&amp;&amp;k==='oauth.pending'){const p=JSON.parse(v);p.selectedPlatform='linkvertise';p.returnUrl='https://auth.platorelay.com/api';v=JSON.stringify(p)}return o.call(this,k,v)}})()</pre></li>
+<li>Click <b>Continue with Discord</b> (or Google) and finish sign-in. The tab lands on <code>{"online":true,...}</code>.</li>
+<li>In that tab's Console run <code>copy(sessionStorage.getItem('oauth.result'))</code> and paste the clipboard into the proof box above.</li>
+</ol>
+<p class="sub">The console hook forces the Linkvertise branch and parks the proof on <code>/api</code> so it is not consumed before you copy it.</p>
+</details>
 <div>
  <button id="issue">Issue key (automatic)</button>
  <button id="check" class="alt">Check status</button>
@@ -594,9 +703,10 @@ $('issue').onclick=async()=>{
  $('issue').disabled=true; keybox.style.display='none'; logEl.innerHTML='';
  addLog('issuing key via Platoboost API...');
  try{
-  const r=await post('/api/issue',{url:u});
+  const r=await post('/api/issue',{url:u,proof:$('proof').value,provider:$('provider').value});
   if(r.error && !(r.logs&&r.logs.length)) addLog('error: '+r.error,'err');
   if(r.logs) r.logs.forEach(line=>addLog(line));
+  if(r.unlock_required) addLog('unlock needed: open the link in a browser, get the proof with the steps above, then retry.','err');
   if(r.key){showKey(r.key,r.minutes_left);addLog('KEY: '+r.key,'ok');}
   else addLog('failed: '+(r.error||'no key returned'),'err');
  }catch(e){addLog('error: '+e,'err');}
@@ -677,7 +787,8 @@ class Handler(BaseHTTPRequestHandler):
                 base, ticket, _h = parse_ticket(url)
                 if not ticket:
                     raise ValueError("no d= (or ticket=) parameter in URL")
-                res = issue_key(base, ticket)
+                res = issue_key(base, ticket, proof=data.get("proof", ""),
+                                provider=data.get("provider", ""))
                 self._send_json(res)
             elif parsed.path == "/api/fetch":
                 job_id, _job = start_job(
