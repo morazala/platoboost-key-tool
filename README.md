@@ -154,12 +154,40 @@ key.gmvmoba.com/key/deltaapks
   -> signed release-assets URL (200, ephemeral ~1h — never hardcode it)
 ```
 
-Both website UIs have a **Delta VN APK download** section with a plain
-button to the public GitHub URL — no key, login, or session required:
+Both website UIs have a **Delta VN APK download** section with separate
+plain buttons (no key, login, or session required):
 
 ```
 https://github.com/binhbun/gmvmoba/releases/download/allgame/DeltaVNnew.apk
 ```
+
+iOS (**.ipa file** button — verified 2026-12-26, second GMVMOBA slug →
+bbmkts `note/26` "Delta IOS New Update" → Delta VNG anchors):
+
+```
+bbmkts.com/ipa/download/deltavn            (302, ungated stable slug — BUTTON href)
+  -> github.com/binhbun/gmvmoba/releases/download/deltanews/DeltaVN.ipa (302)
+  -> signed release-assets URL (200, ephemeral — never hardcode)
+```
+
+Stamp: size `159,420,109` bytes, `application/octet-stream`, ETag
+`"0x8DF6179FC52EB89"`, GitHub SHA-256
+`bd602abfb33a8f4da3282fe13b8b0cca043060ac6dfba627aa3e85e948f5252b`,
+`bundle-version 2.750.2040` (`com.app.game`, from the install plist),
+asset created `2026-12-24T04:54:08Z` / updated `2026-12-24T04:54:26Z`,
+release `deltanews` published `2026-12-24T04:57:45Z` (single source:
+`server.DELTA_VN_IOS_DOWNLOAD`). Upstream publishes a **new GitHub tag per
+iOS build** (Dec cadence ~3–6 days: `deltaios` Dec 15 → `deltanew` Dec 21 →
+`deltanews` Dec 24) and repoints the bbmkts slug to the newest tag, which
+is why the button uses the slug, not the direct tag URL. The
+`/ipa/download/deltavn` file path is ungated; the `/install/deltavn`
+direct-install path is **referer-gated to bbmkts pages (403 from this
+tool's origin)** and its `itms-services://` plist token is minted per
+request — intentionally not used, never hardcode it. On iPhone Safari the
+button downloads the `.ipa`; install via eSign/kSign/Sideloadly or your
+usual signer (signing/installability not executed/verified on device).
+Not Delta QT (`/ipa/download/delta` → `DeltaQT.ipa`) and not either
+Lite/Fix-Lag build — the re-check pairs app names to hrefs to enforce this.
 
 Stamp at verification: size `174,511,778` bytes, content-type
 `application/vnd.android.package-archive`, ETag `"0x8DF5FE2D46FE73C"`,
@@ -183,15 +211,23 @@ python check_delta_vn_download.py   # exit 0 = UNCHANGED, button OK
                                     # exit 2 = CHANGED (patched)
 ```
 
-It passively re-derives landing → `slugs.json` final → checkurl → note/42
-→ first APK anchor → bbmkts HEAD → GitHub HEAD/API digest and compares
-against the stamp; it never follows ad hosts, buys, or POSTs comments.
+It passively re-derives landing → `slugs.json` finals → checkurls →
+note/42 (Android) and note/26 (iOS) → app↔anchor pairing → bbmkts HEAD →
+GitHub HEAD/API digest+timestamps (both platforms) → iOS install/plist
+metadata, comparing against the stamps; it never follows ad hosts, buys,
+or POSTs comments. GitHub-API rate-limit (60/hr unauthenticated/IP) skips
+only the digest/timestamp comparison for that run — HEAD size/type/ETag
+still decides, and the next run re-checks the digest.
 A page-hash change alone is cosmetic; load-bearing changes are the decoded
 target pattern, `final` host, note anchor, GitHub URL, and size/digest.
-If CHANGED: re-map the full flow, update `DELTA_VN_DOWNLOAD` in `server.py`,
-the section HTML in both UIs, and the `EXPECTED` stamp in
-`check_delta_vn_download.py` — never guess a new URL. If a future patch
-gates the asset behind a key/session, disable the button until re-mapped.
+If CHANGED: re-map the full flow, update `DELTA_VN_DOWNLOAD` /
+`DELTA_VN_IOS_DOWNLOAD` in `server.py`, the section HTML in both UIs, and
+the `EXPECTED` stamp in `check_delta_vn_download.py` — never guess a new
+URL. (For iOS, a GitHub tag rotation with the bbmkts slug repointed to it
+is an expected update: re-stamp tag/size/hash/timestamps/bundle-version
+after verifying the new asset, rather than disabling the slug button.)
+If a future patch gates either asset behind a key/session, disable that
+button until re-mapped.
 
 ## Which providers work
 

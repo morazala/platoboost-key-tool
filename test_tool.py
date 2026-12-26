@@ -46,6 +46,17 @@ assert cfg["release_tag"] == "allgame"
 assert cfg["asset_created_at"] == "2026-12-22T04:19:34Z"
 assert cfg["asset_updated_at"] == "2026-12-22T04:19:54Z"
 assert cfg["release_published_at"] == "2026-11-18T06:13:49Z"
+
+# iOS stamp: stable bbmkts file slug (button), direct GitHub file at verification
+icfg = server.DELTA_VN_IOS_DOWNLOAD
+assert icfg["url"] == "https://bbmkts.com/ipa/download/deltavn", icfg
+assert icfg["github_url"] == ("https://github.com/binhbun/gmvmoba/releases/"
+                              "download/deltanews/DeltaVN.ipa"), icfg
+assert icfg["filename"] == "DeltaVN.ipa" and icfg["size_bytes"] == 159420109
+assert len(icfg["sha256"]) == 64 and icfg["bundle_version"] == "2.750.2040"
+assert icfg["asset_created_at"] == "2026-12-24T04:54:08Z"
+assert icfg["asset_updated_at"] == "2026-12-24T04:54:26Z"
+assert icfg["release_published_at"] == "2026-12-24T04:57:45Z"
 docs_html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                               "docs", "index.html"), encoding="utf-8").read()
 for label, html_text in [("docs/index.html", docs_html),
@@ -54,6 +65,10 @@ for label, html_text in [("docs/index.html", docs_html),
     assert cfg["url"] in html_text and cfg["sha256"] in html_text, label
     assert cfg["asset_created_at"] in html_text, label
     assert cfg["asset_updated_at"] in html_text, label
+    assert icfg["url"] in html_text and icfg["sha256"] in html_text, label
+    assert icfg["bundle_version"] in html_text, label
+    assert icfg["asset_updated_at"] in html_text, label
+    assert 'href="https://bbmkts.com/install/deltavn"' not in html_text, label
     assert "Download Delta VN APK" in html_text, label
     assert "release-assets.githubusercontent.com" not in html_text, label
 print("Delta VN download section/stamp checks OK")

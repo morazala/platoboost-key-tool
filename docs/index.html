@@ -64,6 +64,7 @@ sent only to Platoboost's own API.</div>
  (<code>hai8g.com</code>/<code>asiafilm.org</code>) before swapping to the real link.
  No key, login, or session is needed for this public GitHub Release file.</div>
  <a class="dlbtn" href="https://github.com/binhbun/gmvmoba/releases/download/allgame/DeltaVNnew.apk">Download Delta VN APK (DeltaVNnew.apk)</a>
+ <a class="dlbtn" href="https://bbmkts.com/ipa/download/deltavn">Download Delta VN iOS (.ipa — install via eSign/kSign/Sideloadly)</a>
  <p class="stamp">Last verified: 2026-12-26 · Size: 174,511,778 bytes (166.4 MiB) ·
  SHA-256 (GitHub): <code>8d081d684cff949e9e585614c8c2fcae854ca3b0c36f3f3e2a1f76e36f63e70d</code> ·
  Type: <code>application/vnd.android.package-archive</code><br>
@@ -72,15 +73,30 @@ sent only to Platoboost's own API.</div>
  asset updated <code>2026-12-22T04:19:54Z</code> · release published <code>2026-11-18T06:13:49Z</code>.
  They replace this asset in place — a new build changes the time/size/hash above,
  which the re-check flags as CHANGED.</p>
+ <p class="stamp">iOS file (verified 2026-12-26): <code>DeltaVN.ipa</code> · Size: 159,420,109 bytes (152.0 MiB) ·
+ SHA-256 (GitHub): <code>bd602abfb33a8f4da3282fe13b8b0cca043060ac6dfba627aa3e85e948f5252b</code> ·
+ Type: <code>application/octet-stream</code> · bundle-version <code>2.750.2040</code> (<code>com.app.game</code>)<br>
+ iOS upstream version/time: release tag <code>deltanews</code> · asset created <code>2026-12-24T04:54:08Z</code> ·
+ asset updated <code>2026-12-24T04:54:26Z</code> · release published <code>2026-12-24T04:57:45Z</code>.
+ The button uses the stable bbmkts slug <code>/ipa/download/deltavn</code>, which upstream
+ repoints to the newest GitHub tag; direct file at verification:
+ <code>github.com/binhbun/gmvmoba/releases/download/deltanews/DeltaVN.ipa</code>.
+ (Direct-install <code>/install/deltavn</code> is gated to bbmkts referers — intentionally not used.)</p>
  <details><summary>Patch / re-check notes</summary>
  <p class="sub">Chain mapped 2026-12-26: GMVMOBA unlock → bbmkts checkurl → note/42
  (“Delta VNG APK”, first “Tải APK” — the second is a different Delta QT build) →
  <code>https://bbmkts.com/ipa/download/delapk</code> (302) → the GitHub URL above (302) →
  signed release asset. Never hardcode the signed asset URL — it expires and
  GitHub re-mints it per request.</p>
+ <p class="sub">iOS chain (second GMVMOBA slug → bbmkts note/26 “Delta IOS New Update”):
+ <code>https://bbmkts.com/ipa/download/deltavn</code> (302, ungated) →
+ the current GitHub tag’s <code>DeltaVN.ipa</code> (<code>deltanews</code> at verification; upstream publishes a new tag per build and repoints the slug) →
+ signed release asset. This is Delta VN, not Delta QT (<code>/ipa/download/delta</code>) and not either Lite/Fix-Lag build.
+ On iPhone Safari the button downloads the <code>.ipa</code> file — it does not direct-install;
+ install it with eSign/kSign/Sideloadly/your usual signer.</p>
  <p class="sub">Maintainers: run <code>python check_delta_vn_download.py</code> — exit 0 means
- this button still matches the live endpoint/size/hash; exit 2 means GMVMOBA/GitHub
- patched it. If CHANGED, re-map the flow first; do not guess a new URL.</p>
+ both buttons still match the live endpoints/sizes/hashes/timestamps (Android + iOS);
+ exit 2 means GMVMOBA/GitHub patched either one. If CHANGED, re-map the flow first; do not guess a new URL.</p>
  </details>
 </section>
 <div id="log"></div>
