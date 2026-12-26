@@ -66,6 +66,24 @@ PROOF_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 UNLOCK_PROVIDERS = ("google", "discord")
 PROOF_FIELDS = {"google": "googleUnlock", "discord": "discordUnlock"}
 
+# Delta VN APK (GMVMOBA deltaapks) direct download, verified 2026-12-26 by
+# mapping key.gmvmoba.com/key/deltaapks -> bbmkts /ipa/download/delapk (302)
+# -> this public GitHub Release URL. No key/session needed. The signed
+# release-assets.githubusercontent.com URL behind it expires (~1h) and must
+# never be hardcoded. Re-verify with check_delta_vn_download.py (exit 0 =
+# unchanged, exit 2 = patched: re-map, do not guess); update this stamp only
+# after a full re-verification.
+DELTA_VN_DOWNLOAD = {
+    "url": "https://github.com/binhbun/gmvmoba/releases/download/allgame/DeltaVNnew.apk",
+    "fallback_url": "https://bbmkts.com/ipa/download/delapk",
+    "filename": "DeltaVNnew.apk",
+    "size_bytes": 174511778,
+    "sha256": "8d081d684cff949e9e585614c8c2fcae854ca3b0c36f3f3e2a1f76e36f63e70d",
+    "content_type": "application/vnd.android.package-archive",
+    "etag": '"0x8DF5FE2D46FE73C"',
+    "last_verified": "2026-12-26",
+}
+
 
 # ---------------------------------------------------------------- parsing
 
@@ -661,6 +679,12 @@ INDEX_HTML = """<!doctype html>
  #log{margin-top:16px;background:#0a0c0f;border:1px solid #262b33;border-radius:8px;padding:12px;height:260px;overflow:auto}
  #log pre{margin:4px 0;font-size:13px;color:#b9c2cc;white-space:pre-wrap}
  .err{color:#ff8a80}
+ #delta-vn-download{margin-top:20px;padding:14px;border:1px solid #33526b;border-radius:8px;background:#0d1824}
+ #delta-vn-download h2{font-size:16px;margin:0 0 8px}
+ a.dlbtn{display:inline-block;background:#2f6fed;color:#fff;text-decoration:none;border-radius:8px;padding:10px 18px;font-size:14px;font-weight:600}
+ a.dlbtn:hover{background:#4a7ef0}
+ .stamp{font-size:12px;color:#9aa3ad;word-break:break-all}
+ .stamp code{color:#d6dde6}
 </style></head><body>
 <h1>Platoboost key issuer</h1>
 <div class="sub">Paste a fresh checkpoint URL (<code>auth.platorelay.com/a?d=...</code>).
@@ -690,6 +714,27 @@ paste its 43-char proof (or <code>oauth.result</code> JSON) below.</div>
  <button id="copy" class="alt">Copy key</button>
 </div>
 <div id="keybox">KEY: <span id="key"></span> <span id="left"></span></div>
+<section id="delta-vn-download">
+ <h2>Delta VN APK download</h2>
+ <div class="sub">Direct, ad-free download for the GMVMOBA <code>deltaapks</code> APK.
+ This bypasses their unlock page, whose first “final” click opens an ad
+ (<code>hai8g.com</code>/<code>asiafilm.org</code>) before swapping to the real link.
+ No key, login, or session is needed for this public GitHub Release file.</div>
+ <a class="dlbtn" href="https://github.com/binhbun/gmvmoba/releases/download/allgame/DeltaVNnew.apk">Download Delta VN APK (DeltaVNnew.apk)</a>
+ <p class="stamp">Last verified: 2026-12-26 · Size: 174,511,778 bytes (166.4 MiB) ·
+ SHA-256 (GitHub): <code>8d081d684cff949e9e585614c8c2fcae854ca3b0c36f3f3e2a1f76e36f63e70d</code> ·
+ Type: <code>application/vnd.android.package-archive</code></p>
+ <details><summary>Patch / re-check notes</summary>
+ <p class="sub">Chain mapped 2026-12-26: GMVMOBA unlock → bbmkts checkurl → note/42
+ (“Delta VNG APK”, first “Tải APK” — the second is a different Delta QT build) →
+ <code>https://bbmkts.com/ipa/download/delapk</code> (302) → the GitHub URL above (302) →
+ signed release asset. Never hardcode the signed asset URL — it expires and
+ GitHub re-mints it per request.</p>
+ <p class="sub">Maintainers: run <code>python check_delta_vn_download.py</code> — exit 0 means
+ this button still matches the live endpoint/size/hash; exit 2 means GMVMOBA/GitHub
+ patched it. If CHANGED, re-map the flow first; do not guess a new URL.</p>
+ </details>
+</section>
 <div id="log"></div>
 <script>
 const $=id=>document.getElementById(id);

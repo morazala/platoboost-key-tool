@@ -134,6 +134,55 @@ The local API and both pages accept `proof` as either the raw 43-char value
 (provider and ticket are then detected and the ticket is checked against the
 URL).
 
+## Delta VN APK download (GMVMOBA `deltaapks`) — verified 2026-12-26
+
+Separate from the Platoboost flow above: GMVMOBA's system is custom (no
+Platoboost status/step API). Its unlock page arms the "final" link with a
+random ad (`hai8g.com` / `asiafilm.org`) on the first click and only swaps
+to the real link on the second click — that trap is what sends users to
+fraud/ad sites. Mapped chain (live, hashes in `check_delta_vn_download.py`):
+
+```
+key.gmvmoba.com/key/deltaapks
+  -> (2x bbmkts /st wrappers, free flow) -> /unlock/<slug> (YouTube steps)
+  -> first click: ad trap; second click: slugs.json "final"
+  -> bbmkts.com/checkurl/redirect/<id> (JS assign)
+  -> bbmkts.com/note/42  ("Delta VNG APK", FIRST "Tải APK" button;
+                          the second is a different Delta QT build)
+  -> bbmkts.com/ipa/download/delapk            (302)
+  -> github.com/binhbun/gmvmoba/releases/download/allgame/DeltaVNnew.apk (302)
+  -> signed release-assets URL (200, ephemeral ~1h — never hardcode it)
+```
+
+Both website UIs have a **Delta VN APK download** section with a plain
+button to the public GitHub URL — no key, login, or session required:
+
+```
+https://github.com/binhbun/gmvmoba/releases/download/allgame/DeltaVNnew.apk
+```
+
+Stamp at verification: size `174,511,778` bytes, content-type
+`application/vnd.android.package-archive`, ETag `"0x8DF5FE2D46FE73C"`,
+GitHub SHA-256 `8d081d684cff949e9e585614c8c2fcae854ca3b0c36f3f3e2a1f76e36f63e70d`
+(single source of truth: `server.DELTA_VN_DOWNLOAD`).
+
+Patch handling — run the maintainer re-check:
+
+```
+python check_delta_vn_download.py   # exit 0 = UNCHANGED, button OK
+                                    # exit 2 = CHANGED (patched)
+```
+
+It passively re-derives landing → `slugs.json` final → checkurl → note/42
+→ first APK anchor → bbmkts HEAD → GitHub HEAD/API digest and compares
+against the stamp; it never follows ad hosts, buys, or POSTs comments.
+A page-hash change alone is cosmetic; load-bearing changes are the decoded
+target pattern, `final` host, note anchor, GitHub URL, and size/digest.
+If CHANGED: re-map the full flow, update `DELTA_VN_DOWNLOAD` in `server.py`,
+the section HTML in both UIs, and the `EXPECTED` stamp in
+`check_delta_vn_download.py` — never guess a new URL. If a future patch
+gates the asset behind a key/session, disable the button until re-mapped.
+
 ## Which providers work
 
 - `service=1` (Linkvertise bit): verified live end-to-end (steps 1–5 above),

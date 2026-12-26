@@ -1,6 +1,7 @@
 """Offline/unit checks + one live read-only status probe (dummy ticket)."""
 import base64
 import json
+import os
 import threading
 import urllib.parse
 import urllib.request
@@ -31,6 +32,23 @@ s = server.summarize_metadata({"success": True, "data": {
     "activeRevenueProfile": {"mode": "lootlabs", "service": 2, "checkpointCount": 1},
 }})
 assert "LootLabs" in s and "completed=1" in s, s
+
+# Delta VN download section: single verified stamp, present in both UIs
+cfg = server.DELTA_VN_DOWNLOAD
+assert cfg["url"] == ("https://github.com/binhbun/gmvmoba/releases/"
+                      "download/allgame/DeltaVNnew.apk"), cfg
+assert cfg["fallback_url"] == "https://bbmkts.com/ipa/download/delapk"
+assert cfg["filename"] == "DeltaVNnew.apk" and cfg["size_bytes"] == 174511778
+assert len(cfg["sha256"]) == 64 and cfg["last_verified"] == "2026-12-26"
+docs_html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "docs", "index.html"), encoding="utf-8").read()
+for label, html_text in [("docs/index.html", docs_html),
+                         ("server INDEX_HTML", server.INDEX_HTML)]:
+    assert 'id="delta-vn-download"' in html_text, label
+    assert cfg["url"] in html_text and cfg["sha256"] in html_text, label
+    assert "Download Delta VN APK" in html_text, label
+    assert "release-assets.githubusercontent.com" not in html_text, label
+print("Delta VN download section/stamp checks OK")
 
 # build_step_payload: AES-128-CTR fields decrypt back to the expected JSON
 T = ("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6AbCdEfGhIjKlMnOpQrStUv")
