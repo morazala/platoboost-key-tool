@@ -240,6 +240,38 @@ changes `updated_at`/size/SHA-256 — the re-check below compares those
 timestamps too and flags `CHANGED`. "Always updated" is therefore
 *detected*, not assumed: same-URL rebuilds and new-tag moves both trip it.
 
+Delta QT Android (verified 2026-12-26 — different build from VN; routed via
+note/42's second "Tải APK" to `delta.filenetwork.vip/android.html`):
+
+```
+delta.filenetwork.vip/android.html          (Cloudflare-gated page, fallback link)
+  -> file/Delta-2.750.2046-03.apk           (BUTTON href; page auto-downloads it after 10 s, no first-click swap)
+delta.filenetwork.vip/get_files.php         (ungated JSON: latest_apk[0] name/size/timestamp — recheck source of truth)
+```
+
+Stamp: `Delta-2.750.2046-03.apk`, version string `2.750.2046` (build `-03`;
+in-APK versionName UNVERIFIED), size `172,630,389` bytes,
+`application/octet-stream`, ETag `"6b238794-a4a2175"`, Last-Modified
+`Thu, 17 Dec 2026 06:56:20 GMT`, `get_files_timestamp 1797490580` (single
+source: `server.DELTA_QT_ANDROID_DOWNLOAD`). **SHA-256 is UNVERIFIED by
+design** — filenetwork publishes no digest and the full file was never
+downloaded to compute one. Not GitHub-hosted (both `binhbun/*` release
+inventories contain no QT `.apk`).
+
+Cloudflare breakthrough, honestly: the managed challenge **cannot** be
+passed with static headers (UA/referer matrix all 403), but a real Chromium
+browser auto-passes it — in-page HEAD returned 200 and Range 206 with the
+exact size/ETag above, no interactive challenge. So end users reach the
+direct button normally in a browser, while static verification uses the
+ungated `get_files.php` (latest filename/size/timestamp must match the
+stamp; file HEAD compared only when unchallenged). Caveats: the page
+auto-starts the download after 10 s and loads two suspected ad scripts
+(`zf.gonkunhit.com`, `gatsmamilla.com`; behaviour unverified). New builds
+get a new versioned filename roughly every few days–weeks (archive in
+`get_files.php` back to Jun 2026) — update the href from that list, never
+guess the next name. QT iOS (`/ipa/download/delta` → `DeltaQT.ipa`) is a
+separate endpoint and is not shipped here.
+
 Patch handling — run the maintainer re-check:
 
 ```
@@ -257,7 +289,8 @@ still decides, and the next run re-checks the digest.
 A page-hash change alone is cosmetic; load-bearing changes are the decoded
 target pattern, `final` host, note anchor, GitHub URL, and size/digest.
 If CHANGED: re-map the full flow, update `DELTA_VN_DOWNLOAD` /
-`DELTA_VN_IOS_DOWNLOAD` in `server.py`, the section HTML in both UIs, and
+`DELTA_VN_IOS_DOWNLOAD` / `DELTA_QT_ANDROID_DOWNLOAD` in `server.py`, the
+section HTML in both UIs, and
 the `EXPECTED` stamp in `check_delta_vn_download.py` — never guess a new
 URL. (For iOS, a GitHub tag rotation with the bbmkts slug repointed to it
 is an expected update: re-stamp tag/size/hash/timestamps/bundle-version

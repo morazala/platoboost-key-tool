@@ -122,6 +122,31 @@ DELTA_VN_IOS_DOWNLOAD = {
     "download_count_at_verification": 1581,
 }
 
+# Delta QT Android (filenetwork), verified 2026-12-26. Distinct from Delta VN
+# (Android GitHub allgame / iOS deltanews) and from QT iOS (/ipa/download/delta).
+# The routed page https://delta.filenetwork.vip/android.html is behind a
+# Cloudflare managed challenge: static clients get 403, a real browser
+# auto-passes (in-page HEAD 200 / Range 206 verified). The page's single
+# download anchor + 10s auto-download use this exact file; get_files.php
+# (ungated JSON) always names the latest build — new filename per build, so
+# update the href from get_files.php, never guess the next name. No GitHub
+# digest exists for this host: sha256 is honestly UNVERIFIED (never computed
+# from a full download). Re-verify with check_delta_vn_download.py.
+DELTA_QT_ANDROID_DOWNLOAD = {
+    "url": "https://delta.filenetwork.vip/file/Delta-2.750.2046-03.apk",
+    "page_url": "https://delta.filenetwork.vip/android.html",
+    "latest_list_url": "https://delta.filenetwork.vip/get_files.php",
+    "filename": "Delta-2.750.2046-03.apk",
+    "version_string": "2.750.2046",
+    "size_bytes": 172630389,
+    "sha256": None,  # UNVERIFIED: no upstream digest; full file never downloaded
+    "content_type": "application/octet-stream",
+    "etag": '"6b238794-a4a2175"',
+    "last_modified_http": "Thu, 17 Dec 2026 06:56:20 GMT",
+    "get_files_timestamp": 1797490580,
+    "last_verified": "2026-12-26",
+}
+
 
 # ---------------------------------------------------------------- parsing
 
@@ -761,6 +786,7 @@ paste its 43-char proof (or <code>oauth.result</code> JSON) below.</div>
  No key, login, or session is needed for this public GitHub Release file.</div>
  <a class="dlbtn" href="https://github.com/binhbun/gmvmoba/releases/download/allgame/DeltaVNnew.apk">Download Delta VN APK (DeltaVNnew.apk)</a>
  <a class="dlbtn" href="https://bbmkts.com/ipa/download/deltavn">Download Delta VN iOS (.ipa — install via eSign/kSign/Sideloadly)</a>
+ <a class="dlbtn" href="https://delta.filenetwork.vip/file/Delta-2.750.2046-03.apk">Download Delta QT APK (Android)</a>
  <p class="stamp">Last verified: 2026-12-26 · Size: 174,511,778 bytes (166.4 MiB) ·
  SHA-256 (GitHub): <code>8d081d684cff949e9e585614c8c2fcae854ca3b0c36f3f3e2a1f76e36f63e70d</code> ·
  Type: <code>application/vnd.android.package-archive</code><br>
@@ -778,6 +804,14 @@ paste its 43-char proof (or <code>oauth.result</code> JSON) below.</div>
  repoints to the newest GitHub tag; direct file at verification:
  <code>github.com/binhbun/gmvmoba/releases/download/deltanews/DeltaVN.ipa</code>.
  (Direct-install <code>/install/deltavn</code> is gated to bbmkts referers — intentionally not used.)</p>
+ <p class="stamp">Delta QT Android (verified 2026-12-26, different build from VN):
+ <code>Delta-2.750.2046-03.apk</code> · version <code>2.750.2046</code> (build -03; in-APK versionName unverified) ·
+ Size: 172,630,389 bytes (164.6 MiB) · SHA-256: <code>UNVERIFIED</code> (no upstream digest exists) ·
+ Type: <code>application/octet-stream</code> · modified <code>Thu, 17 Dec 2026 06:56:20 GMT</code><br>
+ The routed page <a href="https://delta.filenetwork.vip/android.html">delta.filenetwork.vip/android.html</a>
+ is Cloudflare-gated for scripts (403) but loads in a real browser and auto-downloads this file after 10 s.
+ Fallback only — use the direct button above. A new build gets a new filename; the re-check tracks it via
+ the ungated <code>get_files.php</code> latest list.</p>
  <details><summary>Patch / re-check notes</summary>
  <p class="sub">Chain mapped 2026-12-26: GMVMOBA unlock → bbmkts checkurl → note/42
  (“Delta VNG APK”, first “Tải APK” — the second is a different Delta QT build) →
@@ -791,8 +825,11 @@ paste its 43-char proof (or <code>oauth.result</code> JSON) below.</div>
  On iPhone Safari the button downloads the <code>.ipa</code> file — it does not direct-install;
  install it with eSign/kSign/Sideloadly/your usual signer.</p>
  <p class="sub">Maintainers: run <code>python check_delta_vn_download.py</code> — exit 0 means
- both buttons still match the live endpoints/sizes/hashes/timestamps (Android + iOS);
- exit 2 means GMVMOBA/GitHub patched either one. If CHANGED, re-map the flow first; do not guess a new URL.</p>
+ all buttons still match the live endpoints/sizes/hashes/timestamps (VN Android + VN iOS + QT Android);
+ exit 2 means GMVMOBA/GitHub/filenetwork patched one of them. If CHANGED, re-map the flow first; do not guess a new URL.
+ Cloudflare note (QT/filenetwork): the managed challenge cannot be passed with static headers — a real browser
+ auto-passes it (verified in-browser 200/206), and the ungated <code>get_files.php</code> latest list is the
+ decisive static re-check for QT.</p>
  </details>
 </section>
 <div id="log"></div>

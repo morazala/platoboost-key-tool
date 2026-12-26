@@ -57,6 +57,16 @@ assert len(icfg["sha256"]) == 64 and icfg["bundle_version"] == "2.750.2040"
 assert icfg["asset_created_at"] == "2026-12-24T04:54:08Z"
 assert icfg["asset_updated_at"] == "2026-12-24T04:54:26Z"
 assert icfg["release_published_at"] == "2026-12-24T04:57:45Z"
+
+# QT Android stamp: filenetwork file, version in filename, sha honestly None
+qcfg = server.DELTA_QT_ANDROID_DOWNLOAD
+assert qcfg["url"] == ("https://delta.filenetwork.vip/file/"
+                      "Delta-2.750.2046-03.apk"), qcfg
+assert qcfg["page_url"] == "https://delta.filenetwork.vip/android.html"
+assert qcfg["filename"] == "Delta-2.750.2046-03.apk"
+assert qcfg["version_string"] == "2.750.2046" and qcfg["size_bytes"] == 172630389
+assert qcfg["sha256"] is None  # UNVERIFIED by design: no upstream digest
+assert qcfg["etag"] == '"6b238794-a4a2175"'
 docs_html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                               "docs", "index.html"), encoding="utf-8").read()
 for label, html_text in [("docs/index.html", docs_html),
@@ -68,6 +78,9 @@ for label, html_text in [("docs/index.html", docs_html),
     assert icfg["url"] in html_text and icfg["sha256"] in html_text, label
     assert icfg["bundle_version"] in html_text, label
     assert icfg["asset_updated_at"] in html_text, label
+    assert qcfg["url"] in html_text and qcfg["page_url"] in html_text, label
+    assert qcfg["version_string"] in html_text, label
+    assert "UNVERIFIED" in html_text, label
     assert 'href="https://bbmkts.com/install/deltavn"' not in html_text, label
     assert "Download Delta VN APK" in html_text, label
     assert "release-assets.githubusercontent.com" not in html_text, label

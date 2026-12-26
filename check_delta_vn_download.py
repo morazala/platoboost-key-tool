@@ -1,6 +1,6 @@
-"""Delta VN dual-endpoint re-check (Android + iOS). Passive only.
+"""Delta VN+QT dual-endpoint re-check (VN Android+iOS, QT Android). Passive only.
 Run: python check_delta_vn_download.py
-Exit 0 = BOTH endpoints UNCHANGED; exit 2 = either CHANGED (re-run full mapping, do not guess).
+Exit 0 = ALL endpoints UNCHANGED; exit 2 = any CHANGED (re-run full mapping, do not guess).
 Never follows ad hosts, never POSTs, never downloads file bodies (HEAD + at most client-side headers;
 range probe only on the signed asset, 1024 bytes, magic check). Never prints tokens/signed URLs."""
 import urllib.request, urllib.parse, ssl, re, json, base64, hashlib, sys
@@ -110,9 +110,12 @@ for slug, entry in slugs.items():
             found['android'] = (note, title, app, href)
         if app and app.startswith('Delta VNG') and 'Fix Lag' not in app and 'ios' in title.lower() and href == '/ipa/download/deltavn':
             found['ios'] = (note, title, app, href)
+        if app and app.startswith('Delta QT') and 'Fix Lag' not in app and href == 'https://delta.filenetwork.vip/android.html':
+            found['qt_android'] = (note, title, app, href)
 print('derived anchors:', {kk: (re.sub(r'\?.*', '', vv[0]), vv[1], vv[2][:40], vv[3]) for kk, vv in found.items()})
 if 'android' not in found: fail('Android Delta VNG anchor /ipa/download/delapk no longer derived from slugs->note')
 if 'ios' not in found: fail('iOS Delta VNG anchor /ipa/download/deltavn no longer derived from slugs->note (Delta IOS note)')
+if 'qt_android' not in found: fail('QT Android anchor delta.filenetwork.vip/android.html no longer derived from note/42 (Delta QT APK)')
 if hashlib.sha256(fetch(found['android'][0], headers={'Referer': slugs[slug_android]['final']})[2]).hexdigest() != EXPECTED['note42_sha256']:
     print('WARN android note hash differs (cosmetic?) - asset checks below are decisive')
 if hashlib.sha256(fetch(found['ios'][0], headers={'Referer': 'https://bbmkts.com/checkurl/redirect/x'})[2]).hexdigest() != EXPECTED['note26_sha256']:
@@ -157,5 +160,36 @@ if manifest:
         if pkg_v != '5a56383bba1a173091d1504e5a0cde2c': print('[IOS-PLIST] WARN v fingerprint differs from stamp (asset may have been replaced - verify size/etag above)')
     except SystemExit: raise
     except Exception as e: print(f'[IOS-PLIST] WARN plist fetch/parse failed ({e!r}); install redirect check above stands')
-print('VERDICT: UNCHANGED - both Android and iOS buttons OK')
+
+# ---- Delta QT Android (filenetwork): static-friendly checks. get_files.php is ungated JSON (decisive);
+#      /file/<name>.apk is Cloudflare-challenged for static clients (403 baseline, browser-verified 200 in-page 2026-12-26) ----
+# CF breakthrough notes (2026-12-26): the managed challenge cannot be passed
+# with static headers (UA/referer matrix all 403); a real Chromium browser
+# auto-passed it with no interactive challenge, and in-page HEAD/Range then
+# returned 200/206. So users reach the file normally in a browser, and this
+# script's decisive QT check is the ungated get_files.php (name/size/ts),
+# with file headers compared only when a static run happens to be unchallenged.
+QT = {'landing': 'https://delta.filenetwork.vip/android.html',
+      'file': 'https://delta.filenetwork.vip/file/Delta-2.750.2046-03.apk',
+      'name': 'Delta-2.750.2046-03.apk', 'size': 172630389, 'timestamp': 1797490580,
+      'last_modified': 'December 17, 2026', 'etag': '"6b238794-a4a2175"',
+      'lm_http': 'Thu, 17 Dec 2026 06:56:20 GMT', 'ct': 'application/octet-stream'}
+stq, hdq, bq = fetch('https://delta.filenetwork.vip/get_files.php')
+try: gj = json.loads(bq)
+except Exception: gj = {}
+latest = ((gj.get('latest_apk') or [{}])[0]) if isinstance(gj, dict) else {}
+print(f"[QT-ANDROID] get_files.php {stq} latest={latest.get('name')} size={latest.get('size')} ts={latest.get('timestamp')}")
+if stq != 200 or latest.get('name') != QT['name'] or latest.get('size') != QT['size'] \
+   or latest.get('timestamp') != QT['timestamp'] or latest.get('last_modified') != QT['last_modified']:
+    fail(f"QT latest_apk changed (new name/size/ts above - update button href to file/<newname> after inspecting)")
+stf, hdf, _ = fetch(QT['file'], 'HEAD', follow=False)
+if stf == 200:
+    print(f"[QT-ANDROID] file HEAD 200 (unchallenged from this IP) clen={hdf.get('Content-Length')} etag={hdf.get('ETag')} ct={hdf.get('Content-Type')}")
+    if hdf.get('Content-Length') != str(QT['size']) or hdf.get('ETag') != QT['etag'] or (hdf.get('Content-Type') or '') != QT['ct']:
+        fail('QT file headers changed vs stamp')
+elif stf == 403:
+    print('[QT-ANDROID] file HEAD 403 = Cloudflare challenge baseline for static clients (browser-verified 200 in-page); get_files.php above is decisive')
+else:
+    fail(f'QT file HEAD unexpected status {stf}')
+print('VERDICT: UNCHANGED - Android VN, iOS VN File-IPA, and QT Android buttons OK')
 sys.exit(0)
