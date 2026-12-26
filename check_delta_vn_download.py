@@ -19,6 +19,11 @@ EXPECTED = {  # stamp at verification (2026-12-26); update ONLY after a full re-
     'apk_ct': 'application/vnd.android.package-archive',
     'apk_etag': '"0x8DF5FE2D46FE73C"',
     'apk_sha256_github_digest': '8d081d684cff949e9e585614c8c2fcae854ca3b0c36f3f3e2a1f76e36f63e70d',
+    # Version/time signal (no semantic version in filename/tag): upstream
+    # replaces the same asset in place, so asset timestamps are compared too.
+    'apk_asset_created_at': '2026-12-22T04:19:34Z',
+    'apk_asset_updated_at': '2026-12-22T04:19:54Z',
+    'release_published_at': '2026-11-18T06:13:49Z',
 }
 def fetch(url, method='GET', headers=None, follow=True):
     class NR(urllib.request.HTTPRedirectHandler):
@@ -67,9 +72,17 @@ asset = hd.get('Location') or hd.get('location')
 st, hd, _ = fetch(asset, method='HEAD', follow=False)
 print('asset HEAD', st, 'size=', hd.get('Content-Length'), 'ct=', hd.get('Content-Type'), 'etag=', hd.get('ETag'))
 api = json.loads(fetch('https://api.github.com/repos/binhbun/gmvmoba/releases/tags/allgame')[2])
+if 'assets' not in api:
+    print('github api unavailable:', api.get('message'))
+    print('VERDICT: INCONCLUSIVE - GitHub API rate-limited or errored; re-run later')
+    sys.exit(2)
 a = next(x for x in api['assets'] if x['name'] == 'DeltaVNnew.apk')
 print('github api size=', a['size'], 'digest=', a.get('digest'))
+print('github api asset created/updated=', a.get('created_at'), a.get('updated_at'), 'release published=', api.get('published_at'), 'downloads=', a.get('download_count'))
 ok = (int(hd.get('Content-Length',0))==EXPECTED['apk_size']==a['size'] and hd.get('Content-Type')==EXPECTED['apk_ct']
-      and hd.get('ETag')==EXPECTED['apk_etag'] and a.get('digest')=='sha256:'+EXPECTED['apk_sha256_github_digest'])
+      and hd.get('ETag')==EXPECTED['apk_etag'] and a.get('digest')=='sha256:'+EXPECTED['apk_sha256_github_digest']
+      and a.get('created_at')==EXPECTED['apk_asset_created_at']
+      and a.get('updated_at')==EXPECTED['apk_asset_updated_at']
+      and api.get('published_at')==EXPECTED['release_published_at'])
 print('VERDICT:', 'UNCHANGED - button OK' if ok else 'CHANGED - re-run full mapping, do not guess')
 sys.exit(0 if ok else 2)

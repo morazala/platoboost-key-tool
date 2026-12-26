@@ -40,12 +40,20 @@ assert cfg["url"] == ("https://github.com/binhbun/gmvmoba/releases/"
 assert cfg["fallback_url"] == "https://bbmkts.com/ipa/download/delapk"
 assert cfg["filename"] == "DeltaVNnew.apk" and cfg["size_bytes"] == 174511778
 assert len(cfg["sha256"]) == 64 and cfg["last_verified"] == "2026-12-26"
+# version/time stamp: no semantic version in filename/tag, so the upstream
+# asset timestamps are the version signal (in-place replacement tracking)
+assert cfg["release_tag"] == "allgame"
+assert cfg["asset_created_at"] == "2026-12-22T04:19:34Z"
+assert cfg["asset_updated_at"] == "2026-12-22T04:19:54Z"
+assert cfg["release_published_at"] == "2026-11-18T06:13:49Z"
 docs_html = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                               "docs", "index.html"), encoding="utf-8").read()
 for label, html_text in [("docs/index.html", docs_html),
                          ("server INDEX_HTML", server.INDEX_HTML)]:
     assert 'id="delta-vn-download"' in html_text, label
     assert cfg["url"] in html_text and cfg["sha256"] in html_text, label
+    assert cfg["asset_created_at"] in html_text, label
+    assert cfg["asset_updated_at"] in html_text, label
     assert "Download Delta VN APK" in html_text, label
     assert "release-assets.githubusercontent.com" not in html_text, label
 print("Delta VN download section/stamp checks OK")

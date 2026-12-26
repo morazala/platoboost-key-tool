@@ -82,6 +82,17 @@ DELTA_VN_DOWNLOAD = {
     "content_type": "application/vnd.android.package-archive",
     "etag": '"0x8DF5FE2D46FE73C"',
     "last_verified": "2026-12-26",
+    # Version/time tracking: filename/tag carry no semantic version, so the
+    # upstream asset timestamps + hash are the version signal. They replace
+    # the same asset name in place (release published 2026-11-18, this build
+    # uploaded 2026-12-22); any rebuild changes updated_at/size/sha256 and
+    # check_delta_vn_download.py flags it as CHANGED.
+    "version_label": "DeltaVNnew (no semantic version in filename/tag)",
+    "release_tag": "allgame",
+    "asset_created_at": "2026-12-22T04:19:34Z",
+    "asset_updated_at": "2026-12-22T04:19:54Z",
+    "release_published_at": "2026-11-18T06:13:49Z",
+    "download_count_at_verification": 253,
 }
 
 
@@ -723,7 +734,12 @@ paste its 43-char proof (or <code>oauth.result</code> JSON) below.</div>
  <a class="dlbtn" href="https://github.com/binhbun/gmvmoba/releases/download/allgame/DeltaVNnew.apk">Download Delta VN APK (DeltaVNnew.apk)</a>
  <p class="stamp">Last verified: 2026-12-26 · Size: 174,511,778 bytes (166.4 MiB) ·
  SHA-256 (GitHub): <code>8d081d684cff949e9e585614c8c2fcae854ca3b0c36f3f3e2a1f76e36f63e70d</code> ·
- Type: <code>application/vnd.android.package-archive</code></p>
+ Type: <code>application/vnd.android.package-archive</code><br>
+ Upstream version/time: build <code>DeltaVNnew.apk</code> (no semantic version in
+ filename/tag <code>allgame</code>) · asset created <code>2026-12-22T04:19:34Z</code> ·
+ asset updated <code>2026-12-22T04:19:54Z</code> · release published <code>2026-11-18T06:13:49Z</code>.
+ They replace this asset in place — a new build changes the time/size/hash above,
+ which the re-check flags as CHANGED.</p>
  <details><summary>Patch / re-check notes</summary>
  <p class="sub">Chain mapped 2026-12-26: GMVMOBA unlock → bbmkts checkurl → note/42
  (“Delta VNG APK”, first “Tải APK” — the second is a different Delta QT build) →

@@ -166,6 +166,16 @@ Stamp at verification: size `174,511,778` bytes, content-type
 GitHub SHA-256 `8d081d684cff949e9e585614c8c2fcae854ca3b0c36f3f3e2a1f76e36f63e70d`
 (single source of truth: `server.DELTA_VN_DOWNLOAD`).
 
+Version/time tracking: filename/tag carry **no semantic version**
+(`DeltaVNnew.apk`, tag `allgame`); the upstream asset timestamps are the
+version signal — asset created `2026-12-22T04:19:34Z`, updated
+`2026-12-22T04:19:54Z`, release published `2026-11-18T06:13:49Z`
+(download_count 253 at verification). They replace the same asset name in
+place (Nov 18 release, Dec 22 rebuild), so a new build keeps the URL but
+changes `updated_at`/size/SHA-256 — the re-check below compares those
+timestamps too and flags `CHANGED`. "Always updated" is therefore
+*detected*, not assumed: same-URL rebuilds and new-tag moves both trip it.
+
 Patch handling — run the maintainer re-check:
 
 ```
