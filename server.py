@@ -44,6 +44,7 @@ Only the Python standard library is used.
 import argparse
 import base64
 import json
+import os
 import re
 import threading
 import time
@@ -737,6 +738,7 @@ paste its 43-char proof (or <code>oauth.result</code> JSON) below.</div>
 <div class="row"><label for="provider">Provider:</label>
 <select id="provider"><option value="auto">Auto (from JSON)</option><option value="discord">Discord</option><option value="google">Google</option></select></div>
 <details><summary>How to get the unlock proof (locked session only)</summary>
+<p class="sub">Fastest (one-time install): <a href="delta-unlock.user.js">install the Delta Unlock Helper userscript</a> in Tampermonkey/Violentmonkey once. Per key: open the fresh link → helper auto-clicks Continue + Continue with Discord → finish the Discord login → you land back here and issuing starts automatically. No console paste, no copy/paste of the proof. Manual method below only if you don't use a userscript manager.</p>
 <ol>
 <li>Open the fresh checkpoint link in a Chrome tab and click <b>Continue</b>.</li>
 <li>When <b>Unlock your session</b> appears, open DevTools Console (F12) and run:<pre>(()=&gt;{const o=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(this===sessionStorage&amp;&amp;k==='oauth.pending'){const p=JSON.parse(v);p.selectedPlatform='linkvertise';p.returnUrl='https://auth.platorelay.com/api';v=JSON.stringify(p)}return o.call(this,k,v)}})()</pre></li>
@@ -801,7 +803,7 @@ function addLog(t,cls){const p=document.createElement('pre');p.textContent=t;if(
 function post(path,obj){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)}).then(r=>r.json());}
 function showKey(k,left){keyEl.textContent=k;leftEl.textContent=(left===undefined||left===null)?'':('('+left+' min left)');keybox.style.display='block';}
 $('copy').onclick=()=>{if(keyEl.textContent){navigator.clipboard.writeText(keyEl.textContent);addLog('key copied');}};
-$('issue').onclick=async()=>{
+async function doIssue(){
  const u=urlEl.value.trim(); if(!u)return;
  $('issue').disabled=true; keybox.style.display='none'; logEl.innerHTML='';
  addLog('issuing key via Platoboost API...');
@@ -814,7 +816,24 @@ $('issue').onclick=async()=>{
   else addLog('failed: '+(r.error||'no key returned'),'err');
  }catch(e){addLog('error: '+e,'err');}
  finally{$('issue').disabled=false;}
-};
+}
+$('issue').onclick=doIssue;
+// Userscript fast path: delta-unlock.user.js redirects here with
+// #pb=<urlenc JSON {url,proof,provider}> after the Discord unlock.
+// Clean it from the URL, fill the form, and issue automatically.
+function autoIssueFromHash(){
+  try{
+    if(typeof location==='undefined'||!location.hash||location.hash.indexOf('#pb=')!==0) return;
+    const data=JSON.parse(decodeURIComponent(location.hash.slice(4)));
+    try{history.replaceState(null,'',location.pathname+location.search);}catch(e){}
+    if(data.url) urlEl.value=String(data.url);
+    if(data.proof!==undefined) $('proof').value=(typeof data.proof==='string')?data.proof:JSON.stringify(data.proof);
+    if(data.provider) $('provider').value=String(data.provider).toLowerCase();
+    addLog('unlock proof received from Delta Unlock Helper; issuing automatically...','ok');
+    setTimeout(()=>{doIssue();},300);
+  }catch(e){try{addLog('could not read unlock-helper data: '+e.message,'err');}catch(_){}}
+}
+autoIssueFromHash();
 $('check').onclick=async()=>{
  const u=urlEl.value.trim(); if(!u)return;
  addLog('checking status...');
@@ -849,6 +868,21 @@ class Handler(BaseHTTPRequestHandler):
             body = INDEX_HTML.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif parsed.path == "/delta-unlock.user.js":
+            fp = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "docs", "delta-unlock.user.js")
+            try:
+                with open(fp, "rb") as fh:
+                    body = fh.read()
+            except OSError:
+                self._send_json({"error": "userscript not found"}, 404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type",
+                             "application/javascript; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

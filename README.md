@@ -71,6 +71,42 @@ The tool posts the returned `FREE_...` key in the page/log. Ticket and key
 are bearer credentials — never commit a live ticket; the live tests read
 the URL from an env var/argv.
 
+## Fastest locked-session flow (userscript) — added 2026-12-27
+
+The manual flow below needs, per key: open link → Continue → paste console
+hook → click Discord → Discord login → copy `oauth.result` → paste proof →
+Issue. `docs/delta-unlock.user.js` (served by GitHub Pages at
+`https://morazala.github.io/platoboost-key-tool/delta-unlock.user.js` and by
+the local server at `/delta-unlock.user.js`) removes every step except the
+Discord login itself. Install it **once** in Tampermonkey/Violentmonkey,
+then per key:
+
+1. Open the fresh checkpoint link. The helper (document-start) installs the
+   `oauth.pending` rewrite itself — no console paste —, auto-clicks
+   **Continue**, then auto-clicks **Continue with Discord** when the unlock
+   modal appears (change `AUTO_PROVIDER` to `"google"` in the script for
+   Google).
+2. Finish the Discord login/authorize. This is the one unavoidable human
+   step: Platoboost's server mints the 43-char proof only after a real
+   OAuth code exchange (plus the site's captcha check on `/oauth-return/`,
+   handled by the site's own page in your browser). No API shortcut exists —
+   step without a proof always returns `account-unlock-required`.
+3. The helper parks the proof (same `/api` rewrite as the manual hook),
+   reads `oauth.result` there, and redirects to this tool with
+   `#pb=<url-encoded {url, proof, provider}>` in the fragment. Fragments
+   never leave the browser; the tool strips the fragment from the URL
+   immediately, fills the form, and auto-issues. The key appears as usual.
+
+Notes: proofs are single-use and expire after 300 s, so finish the login
+promptly; don't share the redirect URL while it still shows `#pb=...`
+(the tool cleans it on load, but browser history may retain it). Local
+server users can point `TOOL_URL` in the userscript to
+`http://127.0.0.1:8765/`. Remove/disable the userscript to return to the
+manual flow below. Live end-to-end re-test of the auto path needs a fresh
+checkpoint link + a real Discord login in the user's browser (one-time
+Dec 23 ticket is consumed); the hook/forward logic reuses the exact
+mechanism verified live on 2026-12-23.
+
 ## Locked sessions (`account-unlock-required`) — verified 2026-12-23
 
 A fresh 528-char Dec 23 ticket reported `enableLocking: true`,

@@ -43,6 +43,7 @@ sent only to Platoboost's own API.</div>
 <div class="row"><label for="provider">Provider:</label>
 <select id="provider"><option value="auto">Auto (from JSON)</option><option value="discord">Discord</option><option value="google">Google</option></select></div>
 <details><summary>How to get the unlock proof (locked session only)</summary>
+<p class="sub">Fastest (one-time install): <a href="delta-unlock.user.js">install the Delta Unlock Helper userscript</a> in Tampermonkey/Violentmonkey once. Per key: open the fresh link → helper auto-clicks Continue + Continue with Discord → finish the Discord login → you land back here and issuing starts automatically. No console paste, no copy/paste of the proof. Manual method below only if you don't use a userscript manager.</p>
 <ol>
 <li>Open the fresh checkpoint link in a Chrome tab and click <b>Continue</b>.</li>
 <li>When <b>Unlock your session</b> appears, open DevTools Console (F12) and run:<pre>(()=&gt;{const o=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(this===sessionStorage&amp;&amp;k==='oauth.pending'){const p=JSON.parse(v);p.selectedPlatform='linkvertise';p.returnUrl='https://auth.platorelay.com/api';v=JSON.stringify(p)}return o.call(this,k,v)}})()</pre></li>
@@ -240,7 +241,7 @@ $('check').onclick=async()=>{
   }catch(e){addLog('error: '+e.message,'err');}
 };
 
-$('issue').onclick=async()=>{
+async function doIssue(){
   if(busy) return;
   let base,ticket;
   try{({base,ticket}=parseUrl(urlEl.value));}
@@ -329,5 +330,23 @@ $('issue').onclick=async()=>{
     }
   }catch(e){addLog('error: '+e.message,'err');}
   finally{busy=false; $('issue').disabled=false;}
-};
+}
+$('issue').onclick=doIssue;
+// Userscript fast path: delta-unlock.user.js redirects here with
+// #pb=<urlenc JSON {url,proof,provider}> after the Discord unlock.
+// Fragment data never leaves the browser; clean it from the URL, fill
+// the form, and issue automatically. Proofs expire after 5 min.
+function autoIssueFromHash(){
+  try{
+    if(typeof location==='undefined'||!location.hash||location.hash.indexOf('#pb=')!==0) return;
+    const data=JSON.parse(decodeURIComponent(location.hash.slice(4)));
+    try{history.replaceState(null,'',location.pathname+location.search);}catch(e){}
+    if(data.url) urlEl.value=String(data.url);
+    if(data.proof!==undefined) $('proof').value=(typeof data.proof==='string')?data.proof:JSON.stringify(data.proof);
+    if(data.provider) $('provider').value=String(data.provider).toLowerCase();
+    addLog('unlock proof received from Delta Unlock Helper; issuing automatically...','ok');
+    setTimeout(()=>{doIssue();},300);
+  }catch(e){try{addLog('could not read unlock-helper data: '+e.message,'err');}catch(_){}}
+}
+autoIssueFromHash();
 </script></body></html>

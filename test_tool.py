@@ -73,6 +73,26 @@ for label, html_text in [("docs/index.html", docs_html),
     assert "release-assets.githubusercontent.com" not in html_text, label
 print("Delta VN download section/stamp checks OK")
 
+# Userscript fast path: document-start hook + auto-clicks + proof forwarding,
+# and both UIs must accept the #pb= fragment and auto-issue from it.
+us_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "docs", "delta-unlock.user.js")
+us = open(us_path, encoding="utf-8").read()
+for needle in ["==UserScript==", "@match        https://auth.platorelay.com/*",
+               "@run-at       document-start", "oauth.pending",
+               "selectedPlatform = \"linkvertise\"",
+               'p.returnUrl = "https://auth.platorelay.com/api"',
+               "oauth.result", "#pb=", "Continue with Discord",
+               'AUTO_PROVIDER = "discord"']:
+    assert needle in us, needle
+assert 'href="https://bbmkts.com/install/deltavn"' not in us
+for label, html_text in [("docs/index.html", docs_html),
+                         ("server INDEX_HTML", server.INDEX_HTML)]:
+    assert 'href="delta-unlock.user.js"' in html_text, label
+    assert "autoIssueFromHash" in html_text, label
+    assert "#pb=" in html_text, label
+print("userscript fast-path checks OK")
+
 # build_step_payload: AES-128-CTR fields decrypt back to the expected JSON
 T = ("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6AbCdEfGhIjKlMnOpQrStUv")
 assert len(T) >= 33
@@ -265,6 +285,11 @@ try:
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as r:
         html = r.read().decode()
         assert r.status == 200 and "Platoboost key issuer" in html
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/delta-unlock.user.js",
+                                timeout=5) as r:
+        us_body = r.read().decode()
+        assert r.status == 200 and "==UserScript==" in us_body
+        assert "oauth.pending" in us_body and "#pb=" in us_body
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/check",
         data=json.dumps({"url": "https://auth.platorelay.com/a?d=abc123dummy"
