@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Platoboost Delta Unlock Helper
 // @namespace    https://morazala.github.io/platoboost-key-tool/
-// @version      1.0.0
-// @description  One-time install: auto-hooks the Platoboost unlock flow (forces Linkvertise, parks the OAuth proof on /api), auto-clicks Continue + Continue with Discord, then forwards the proof to the key tool which issues automatically. The only manual step left is the Discord login/authorize itself.
+// @version      1.1.0
+// @description  One-time install: auto-hooks the Platoboost unlock flow (forces Linkvertise, parks the OAuth proof on /api), auto-clicks Continue + Continue with Google, then forwards the proof to the key tool which issues automatically. The only manual step left is the Google login/authorize itself.
 // @author       morazala
 // @match        https://auth.platorelay.com/*
 // @run-at       document-start
@@ -10,8 +10,8 @@
 // @license      MIT
 // ==/UserScript==
 
-// Change to "google" here if you prefer Google unlock.
-var AUTO_PROVIDER = "discord";
+// Change to "discord" here if you prefer Discord unlock.
+var AUTO_PROVIDER = "google";
 // Where the proof is forwarded (hosted tool). Local-server users: use "http://127.0.0.1:8765/".
 var TOOL_URL = "https://morazala.github.io/platoboost-key-tool/";
 

@@ -763,7 +763,7 @@ paste its 43-char proof (or <code>oauth.result</code> JSON) below.</div>
 <div class="row"><label for="provider">Provider:</label>
 <select id="provider"><option value="auto">Auto (from JSON)</option><option value="discord">Discord</option><option value="google">Google</option></select></div>
 <details><summary>How to get the unlock proof (locked session only)</summary>
-<p class="sub">Fastest (one-time install): <a href="delta-unlock.user.js">install the Delta Unlock Helper userscript</a> in Tampermonkey/Violentmonkey once. Per key: open the fresh link → helper auto-clicks Continue + Continue with Discord → finish the Discord login → you land back here and issuing starts automatically. No console paste, no copy/paste of the proof. Manual method below only if you don't use a userscript manager.</p>
+<p class="sub">Fastest (one-time install): <a href="delta-unlock.user.js">install the Delta Unlock Helper userscript</a> in Tampermonkey/Violentmonkey once. Per key: open the fresh link → helper auto-clicks Continue + Continue with Google → finish the Google login → you land back here and issuing starts automatically. No console paste, no copy/paste of the proof. Manual method below only if you don't use a userscript manager.</p>
 <ol>
 <li>Open the fresh checkpoint link in a Chrome tab and click <b>Continue</b>.</li>
 <li>When <b>Unlock your session</b> appears, open DevTools Console (F12) and run:<pre>(()=&gt;{const o=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(this===sessionStorage&amp;&amp;k==='oauth.pending'){const p=JSON.parse(v);p.selectedPlatform='linkvertise';p.returnUrl='https://auth.platorelay.com/api';v=JSON.stringify(p)}return o.call(this,k,v)}})()</pre></li>

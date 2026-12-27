@@ -78,19 +78,25 @@ hook → click Discord → Discord login → copy `oauth.result` → paste proof
 Issue. `docs/delta-unlock.user.js` (served by GitHub Pages at
 `https://morazala.github.io/platoboost-key-tool/delta-unlock.user.js` and by
 the local server at `/delta-unlock.user.js`) removes every step except the
-Discord login itself. Install it **once** in Tampermonkey/Violentmonkey,
+Google login itself (default provider; Discord available in-script). Install it **once** in Tampermonkey/Violentmonkey,
 then per key:
 
 1. Open the fresh checkpoint link. The helper (document-start) installs the
    `oauth.pending` rewrite itself — no console paste —, auto-clicks
-   **Continue**, then auto-clicks **Continue with Discord** when the unlock
-   modal appears (change `AUTO_PROVIDER` to `"google"` in the script for
-   Google).
-2. Finish the Discord login/authorize. This is the one unavoidable human
+   **Continue**, then auto-clicks **Continue with Google** when the unlock
+   modal appears (default provider is Google — it worked first-try on
+   2026-12-27 where Discord failed verification; change `AUTO_PROVIDER`
+   to `"discord"` in the script for Discord).
+2. Finish the Google login/authorize. This is the one unavoidable human
    step: Platoboost's server mints the 43-char proof only after a real
    OAuth code exchange (plus the site's captcha check on `/oauth-return/`,
    handled by the site's own page in your browser). No API shortcut exists —
-   step without a proof always returns `account-unlock-required`.
+   step without a proof always returns `account-unlock-required`. The proof
+   is bound to this ticket/flow, single-use, and expires after 300 s, so it
+   **cannot** be issued once and reused for future fresh links (each new
+   Delta link is a new session); what persists once-only is (a) this
+   userscript install and (b) your Google sign-in session in Chrome, which
+   reduces future links to picking the already-signed-in account.
 3. The helper parks the proof (same `/api` rewrite as the manual hook),
    reads `oauth.result` there, and redirects to this tool with
    `#pb=<url-encoded {url, proof, provider}>` in the fragment. Fragments

@@ -96,7 +96,7 @@ for needle in ["==UserScript==", "@match        https://auth.platorelay.com/*",
                "selectedPlatform = \"linkvertise\"",
                'p.returnUrl = "https://auth.platorelay.com/api"',
                "oauth.result", "#pb=", "Continue with Discord",
-               'AUTO_PROVIDER = "discord"']:
+               'AUTO_PROVIDER = "google"']:
     assert needle in us, needle
 assert 'href="https://bbmkts.com/install/deltavn"' not in us
 for label, html_text in [("docs/index.html", docs_html),
