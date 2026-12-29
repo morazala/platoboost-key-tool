@@ -97,7 +97,7 @@ then per key:
    Delta link is a new session); what persists once-only is (a) this
    userscript install and (b) your Google sign-in session in Chrome, which
    reduces future links to picking the already-signed-in account.
-3. The helper's `Storage.prototype.setItem` hook (v1.5.0) catches
+3. The helper's `Storage.prototype.setItem` hook (v1.5.0+) catches
    `oauth.result` the moment the app writes it after a verified sign-in,
    saves a `pb_forward_pending` copy, and lets the app's own
    `location.replace(returnUrl)` run — but `returnUrl` has been rewritten to
@@ -131,9 +131,12 @@ with the real script) and the `test_tool.py` assertions. Server-side
 from forwarding: on 2026-12-29 08:52–09:32 UTC six consecutive fresh Google
 flows on ticket `56c762` all passed the client checks (single `/complete`,
 state match, 2570-char captcha token, 540 ms response) and were refused by
-the server; if that recurs on a brand-new ticket with v1.5.0 diagnostics,
-try Discord (`AUTO_PROVIDER = "discord"`) once to tell a Google-only server
-problem from a session-wide one.
+the server; if that recurs on a brand-new ticket with v1.5.0+ diagnostics,
+try Discord once to tell a Google-only server problem from a session-wide
+one. Easiest provider switch without editing the auto-updated userscript
+(v1.5.1+): in the auth.platorelay.com tab console run
+`localStorage.setItem("pb_auto_provider", "discord")` (and
+`localStorage.removeItem("pb_auto_provider")` to return to Google).
 
 ## Locked sessions (`account-unlock-required`) — verified 2026-12-23
 

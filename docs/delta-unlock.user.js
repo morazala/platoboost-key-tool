@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Platoboost Delta Unlock Helper
 // @namespace    https://morazala.github.io/platoboost-key-tool/
-// @version      1.5.0
+// @version      1.5.1
 // @description  One-time install: auto-hooks the Platoboost unlock flow (forces Linkvertise, catches oauth.result the moment it is written and returns through a marked /oauth-return/?pb=1 page where the proof is forwarded instantly), auto-clicks Continue + Continue with Google, then sends the proof to the key tool which issues automatically. Captures /start, /step and /complete requests/responses (XHR + fetch) and flow timing/state when sign-in fails. The only manual step left is the Google login/authorize itself.
 // @updateURL    https://morazala.github.io/platoboost-key-tool/delta-unlock.user.js
 // @downloadURL  https://morazala.github.io/platoboost-key-tool/delta-unlock.user.js
@@ -12,8 +12,16 @@
 // @license      MIT
 // ==/UserScript==
 
-// Change to "discord" here if you prefer Discord unlock.
+// Change to "discord" here if you prefer Discord unlock. You can also switch
+// without editing this file (auto-updates would overwrite the edit): in the
+// auth.platorelay.com tab console run
+//   localStorage.setItem("pb_auto_provider", "discord")
+// and localStorage.removeItem("pb_auto_provider") to go back to Google.
 var AUTO_PROVIDER = "google";
+try {
+  var savedProvider = localStorage.getItem("pb_auto_provider");
+  if (savedProvider === "discord" || savedProvider === "google") AUTO_PROVIDER = savedProvider;
+} catch (e) {}
 // Where the proof is forwarded (hosted tool). Local-server users: use "http://127.0.0.1:8765/".
 var TOOL_URL = "https://morazala.github.io/platoboost-key-tool/";
 // Local diagnostic collector (started only while debugging failed sign-ins).

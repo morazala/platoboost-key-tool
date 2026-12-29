@@ -100,6 +100,7 @@ for needle in ["==UserScript==", "@match        https://auth.platorelay.com/*",
                'k === "oauth.result"', "savePendingForward(o)",
                "if (maybeForwardProof() === true) return;",
                "type: \"oauth_result\"", "type: \"forward\"",
+               "pb_auto_provider", "savedProvider",
                # manual console hook (README / UIs) still parks on /api
                "oauth.result", "#pb=", "Continue with Discord",
                'AUTO_PROVIDER = "google"']:
