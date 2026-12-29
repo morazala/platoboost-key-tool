@@ -73,11 +73,32 @@ def asset_check(label, bbmkts_url, exp):
 # ---- shared derivation: landing -> decoded slug -> slugs.json (Android) ----
 st, hd, body = fetch('https://key.gmvmoba.com/key/deltaapks')
 page = body.decode('utf-8', 'replace')
-print('landing', st, 'sha_match=', hashlib.sha256(body).hexdigest() == EXPECTED['landing_sha256'])
-k = re.search(r'const _k = "(.*?)"', page).group(1)
-dec = lambda s: bytes(b ^ ord(k[i % len(k)]) for i, b in enumerate(base64.b64decode(s))).decode()
-target = dec(re.search(r'targetUrl: _decode\("(.*?)"\)', page, re.S).group(1))
-slug_android = target.rstrip('/').split('/')[-1]
+landing_sha = hashlib.sha256(body).hexdigest()
+print('landing', st, 'sha_match=', landing_sha == EXPECTED['landing_sha256'], 'len=', len(body))
+landing_changed = False
+slug_android = None
+_km = re.search(r'const _k = "(.*?)"', page)
+_tm = re.search(r'targetUrl: _decode\("(.*?)"\)', page, re.S)
+if _km and _tm:
+    try:
+        _k = _km.group(1)
+        _dec = lambda s: bytes(b ^ ord(_k[i % len(_k)]) for i, b in enumerate(base64.b64decode(s))).decode()
+        _target = _dec(_tm.group(1))
+        slug_android = _target.rstrip('/').split('/')[-1]
+        print('landing xor_decode OK -> unlock slug derived')
+    except Exception as _e:
+        landing_changed = True
+        print(f'LANDING-CHANGED: XOR decode failed ({_e!r})')
+else:
+    # 2026-12-29 weekly watch: GMVMOBA replaced the XOR-encoded landing with a
+    # plain form POSTing Turnstile+CSRF to /getlink/psbgaming/<code>. The
+    # download assets below may still match their stamps (they did on first
+    # detection) -- report landing separately, do not crash, keep checking.
+    landing_changed = True
+    _title = (re.findall(r'<title>(.*?)</title>', page, re.S | re.I) or [''])[0].strip()
+    print(f'LANDING-CHANGED: no XOR _decode (sha256={landing_sha[:16]}...) title={_title!r} '
+          f'turnstile={"turnstile" in page.lower()} getlink_psbgaming={"/getlink/psbgaming/" in page} '
+          f'cloudflare_trace={"cloudflare.com/cdn-cgi/trace" in page}')
 slugs = json.loads(fetch('https://key.gmvmoba.com/public/unlock/slugs.json')[2])
 
 # ---- resolve every slug final -> note page; classify Android (note42) and iOS (note26) ----
@@ -116,7 +137,7 @@ print('derived anchors:', {kk: (re.sub(r'\?.*', '', vv[0]), vv[1], vv[2][:40], v
 if 'android' not in found: fail('Android Delta VNG anchor /ipa/download/delapk no longer derived from slugs->note')
 if 'ios' not in found: fail('iOS Delta VNG anchor /ipa/download/deltavn no longer derived from slugs->note (Delta IOS note)')
 if 'qt_android' not in found: fail('QT Android anchor delta.filenetwork.vip/android.html no longer derived from note/42 (Delta QT APK)')
-if hashlib.sha256(fetch(found['android'][0], headers={'Referer': slugs[slug_android]['final']})[2]).hexdigest() != EXPECTED['note42_sha256']:
+if slug_android and slug_android in slugs and hashlib.sha256(fetch(found['android'][0], headers={'Referer': slugs[slug_android]['final']})[2]).hexdigest() != EXPECTED['note42_sha256']:
     print('WARN android note hash differs (cosmetic?) - asset checks below are decisive')
 if hashlib.sha256(fetch(found['ios'][0], headers={'Referer': 'https://bbmkts.com/checkurl/redirect/x'})[2]).hexdigest() != EXPECTED['note26_sha256']:
     print('WARN iOS note hash differs (cosmetic?) - asset checks below are decisive')
@@ -191,5 +212,10 @@ elif stf == 403:
     print('[QT-ANDROID] file HEAD 403 = Cloudflare challenge baseline for static clients (browser-verified 200 in-page); get_files.php above is decisive')
 else:
     fail(f'QT file HEAD unexpected status {stf}')
+if landing_changed:
+    print('VERDICT: CHANGED - GMVMOBA landing entry-flow patched (see LANDING-CHANGED above); '
+          'download assets checked below/above against stamps - if all asset checks passed, '
+          'buttons still OK but landing must be re-mapped and re-stamped (do not guess URLs)')
+    sys.exit(2)
 print('VERDICT: UNCHANGED - Android VN, iOS VN File-IPA, and QT Android buttons OK')
 sys.exit(0)
