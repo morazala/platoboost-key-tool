@@ -94,10 +94,18 @@ us = open(us_path, encoding="utf-8").read()
 for needle in ["==UserScript==", "@match        https://auth.platorelay.com/*",
                "@run-at       document-start", "oauth.pending",
                "selectedPlatform = \"linkvertise\"",
-               'p.returnUrl = "https://auth.platorelay.com/api"',
+               'var RETURN_URL = "https://auth.platorelay.com/oauth-return/?pb=1"',
+               "p.returnUrl = RETURN_URL",
+               'var PENDING_FWD_KEY = "pb_forward_pending"',
+               'k === "oauth.result"', "savePendingForward(o)",
+               "if (maybeForwardProof() === true) return;",
+               "type: \"oauth_result\"", "type: \"forward\"",
+               # manual console hook (README / UIs) still parks on /api
                "oauth.result", "#pb=", "Continue with Discord",
                'AUTO_PROVIDER = "google"']:
     assert needle in us, needle
+# userscript no longer parks the proof on the JSON /api page
+assert 'p.returnUrl = "https://auth.platorelay.com/api"' not in us
 assert 'href="https://bbmkts.com/install/deltavn"' not in us
 for label, html_text in [("docs/index.html", docs_html),
                          ("server INDEX_HTML", server.INDEX_HTML)]:
@@ -303,6 +311,7 @@ try:
         us_body = r.read().decode()
         assert r.status == 200 and "==UserScript==" in us_body
         assert "oauth.pending" in us_body and "#pb=" in us_body
+        assert "oauth-return/?pb=1" in us_body and "pb_forward_pending" in us_body
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/check",
         data=json.dumps({"url": "https://auth.platorelay.com/a?d=abc123dummy"

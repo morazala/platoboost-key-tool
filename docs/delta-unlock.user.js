@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Platoboost Delta Unlock Helper
 // @namespace    https://morazala.github.io/platoboost-key-tool/
-// @version      1.4.0
-// @description  One-time install: auto-hooks the Platoboost unlock flow (forces Linkvertise, parks the OAuth proof on /api), auto-clicks Continue + Continue with Google, then forwards the proof to the key tool which issues automatically. Captures /start, /step and /complete requests/responses (XHR + fetch) and flow timing/state when sign-in fails. The only manual step left is the Google login/authorize itself.
+// @version      1.5.0
+// @description  One-time install: auto-hooks the Platoboost unlock flow (forces Linkvertise, catches oauth.result the moment it is written and returns through a marked /oauth-return/?pb=1 page where the proof is forwarded instantly), auto-clicks Continue + Continue with Google, then sends the proof to the key tool which issues automatically. Captures /start, /step and /complete requests/responses (XHR + fetch) and flow timing/state when sign-in fails. The only manual step left is the Google login/authorize itself.
 // @updateURL    https://morazala.github.io/platoboost-key-tool/delta-unlock.user.js
 // @downloadURL  https://morazala.github.io/platoboost-key-tool/delta-unlock.user.js
 // @author       morazala
@@ -249,6 +249,7 @@ var DIAG_URL = "http://127.0.0.1:18766/diag";
         via: m.via,
         status: m.status,
         ok: !!m.ok,
+        responseHeaders: m.headers || null,
         verified: verified,
         elapsedMs: m.startedAt ? (at - m.startedAt) : null,
         completeCalls: window.__pbCompleteCalls || null,
@@ -369,6 +370,12 @@ var DIAG_URL = "http://127.0.0.1:18766/diag";
           try {
             p.then(function (resp) {
               try {
+                var rh = null;
+                if (meta.api === "complete") {
+                  rh = {};
+                  try { var cr = resp.headers.get("cf-ray"); if (cr) rh.cfRay = String(cr).slice(0, 64); } catch (e) {}
+                  try { var sv = resp.headers.get("x-server-version"); if (sv) rh.xServerVersion = String(sv).slice(0, 32); } catch (e) {}
+                }
                 resp.clone().text().then(function (text) {
                   try {
                     handleApiResult({
@@ -377,6 +384,7 @@ var DIAG_URL = "http://127.0.0.1:18766/diag";
                       via: "fetch",
                       status: resp.status,
                       ok: resp.ok,
+                      headers: rh,
                       parsed: undefined,
                       text: text,
                       reqSummary: meta.reqSummary,
@@ -393,19 +401,48 @@ var DIAG_URL = "http://127.0.0.1:18766/diag";
     }
   } catch (e) { /* fetch unavailable: normal page error still shows */ }
 
-  // 1) document-start hook: rewrite oauth.pending before the page bundle runs.
-  //    selectedPlatform=linkvertise avoids the LootLabs dead-end; returnUrl=/api
-  //    parks oauth.result on a harmless same-origin JSON page so the app does
-  //    not consume the single-use proof before we forward it.
+  // 1) document-start hook: rewrite oauth.pending before the page bundle runs,
+  //    and catch oauth.result the moment the app writes it after a verified
+  //    sign-in. selectedPlatform=linkvertise avoids the LootLabs dead-end;
+  //    returnUrl points at the same SPA shell with a marker query (same
+  //    origin, no OAuth params) so the tab lands on a page where this script
+  //    runs at document-start and forwards the proof immediately. The old
+  //    /api park was a JSON response where userscripts never run, so any
+  //    proof taking longer than the page's poll window (10 s) was stranded.
+  var RETURN_URL = "https://auth.platorelay.com/oauth-return/?pb=1";
+  var PENDING_FWD_KEY = "pb_forward_pending";
   var origSetItem = Storage.prototype.setItem;
+  function savePendingForward(o) {
+    try {
+      if (!o || typeof o !== "object" || !o.proof || !o.ticket || !o.provider) return;
+      origSetItem.call(sessionStorage, PENDING_FWD_KEY, JSON.stringify(o));
+    } catch (e) {}
+  }
   try {
     Storage.prototype.setItem = function (k, v) {
       try {
         if (this === sessionStorage && k === "oauth.pending") {
           var p = JSON.parse(v);
           p.selectedPlatform = "linkvertise";
-          p.returnUrl = "https://auth.platorelay.com/api";
+          p.returnUrl = RETURN_URL;
           v = JSON.stringify(p);
+        } else if (this === sessionStorage && k === "oauth.result") {
+          var o = JSON.parse(v);
+          savePendingForward(o);
+          try {
+            recordDiag({
+              type: "oauth_result",
+              provider: (o && o.provider) || null,
+              ticketLen: o && o.ticket ? String(o.ticket).length : 0,
+              proofLen: o && o.proof ? String(o.proof).length : 0,
+              returnPath: location.pathname,
+              pending: summarizePending()
+            });
+          } catch (e) {}
+          // Fallback only: normally the app's synchronous
+          // location.replace(returnUrl) unloads this page first, and the
+          // marked page forwards at document-start.
+          setTimeout(function () { try { maybeForwardProof(); } catch (e) {} }, 400);
         }
       } catch (e) { /* pass through unchanged on any parse error */ }
       return origSetItem.call(this, k, v);
@@ -421,22 +458,48 @@ var DIAG_URL = "http://127.0.0.1:18766/diag";
     return null;
   }
 
-  // 2) Parked-proof forwarder: on /api, oauth.result holds the fresh proof.
-  //    Send it to the tool in the URL fragment (#pb=...) — fragments are not
-  //    sent to the server; the tool reads it, cleans the URL, auto-issues.
+  // 2) Proof forwarder: send the captured proof to the tool in the URL
+  //    fragment (#pb=...) — fragments are not sent to the server; the tool
+  //    reads it, cleans the URL, auto-issues. Reads the pending-forward copy
+  //    first, then oauth.result (manual-hook / older-version fallback).
+  //    Returns true when it actually navigated to the tool.
   function maybeForwardProof() {
     try {
-      if (location.origin !== "https://auth.platorelay.com") return;
-      var raw = sessionStorage.getItem("oauth.result");
-      if (!raw) return;
+      if (location.origin !== "https://auth.platorelay.com") return false;
+      var raw = null;
+      try { raw = sessionStorage.getItem(PENDING_FWD_KEY); } catch (e) {}
+      if (!raw) { try { raw = sessionStorage.getItem("oauth.result"); } catch (e) {} }
+      if (!raw) return false;
       var o = JSON.parse(raw);
-      if (!o || !o.proof || !o.ticket || !o.provider) return;
+      if (!o || !o.proof || !o.ticket || !o.provider) return false;
       var checkpoint = "https://auth.platorelay.com/a?d=" + encodeURIComponent(o.ticket);
       var payload = { url: checkpoint, proof: o, provider: o.provider };
+      try { sessionStorage.removeItem(PENDING_FWD_KEY); } catch (e) {}
       try { sessionStorage.removeItem("oauth.result"); } catch (e) {}
+      try {
+        recordDiag({
+          type: "forward",
+          provider: o.provider,
+          ticketLen: String(o.ticket).length,
+          proofLen: String(o.proof).length,
+          fromPath: location.pathname,
+          createdAgeMs: o.created ? (Date.now() - Number(o.created)) : null
+        });
+      } catch (e) {}
       location.replace(TOOL_URL + "#pb=" + encodeURIComponent(JSON.stringify(payload)));
-    } catch (e) { /* not parked yet / different page */ }
+      return true;
+    } catch (e) { return false; /* not ready yet / different page */ }
   }
+
+  // 2a) Event-driven fast path: the rewritten returnUrl is a real SPA page,
+  //     so this runs at document-start before the app bundle, taking the
+  //     proof straight to the tool. No waiting on the app's navigation or on
+  //     any poll, and no dependence on completion happening within 10 s.
+  try {
+    if (location.pathname.indexOf("/oauth-return") === 0 || location.pathname.indexOf("/api") === 0) {
+      if (maybeForwardProof() === true) return;
+    }
+  } catch (e) {}
 
   // 3) Auto-click: Continue -> (unlock modal) -> Continue with Google/Discord.
   //    The provider login/authorize page itself is never automated.
@@ -476,8 +539,9 @@ var DIAG_URL = "http://127.0.0.1:18766/diag";
   } else {
     onReady();
   }
-  // Proof may be parked before DOMContentLoaded handlers run on /api; also
-  // poll briefly on that page so forwarding does not depend on load order.
+  // Fallback poll: covers loads where sessionStorage was written after
+  // document-start (e.g. /api parked by the manual console hook) and older
+  // manager setups where the early forward did not fire.
   try {
     var tries = 0;
     var poll = setInterval(function () {

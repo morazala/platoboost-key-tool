@@ -97,11 +97,26 @@ then per key:
    Delta link is a new session); what persists once-only is (a) this
    userscript install and (b) your Google sign-in session in Chrome, which
    reduces future links to picking the already-signed-in account.
-3. The helper parks the proof (same `/api` rewrite as the manual hook),
-   reads `oauth.result` there, and redirects to this tool with
-   `#pb=<url-encoded {url, proof, provider}>` in the fragment. Fragments
-   never leave the browser; the tool strips the fragment from the URL
-   immediately, fills the form, and auto-issues. The key appears as usual.
+3. The helper's `Storage.prototype.setItem` hook (v1.5.0) catches
+   `oauth.result` the moment the app writes it after a verified sign-in,
+   saves a `pb_forward_pending` copy, and lets the app's own
+   `location.replace(returnUrl)` run — but `returnUrl` has been rewritten to
+   `https://auth.platorelay.com/oauth-return/?pb=1` (same origin, a real SPA
+   page, no OAuth params). On that page the helper runs at document-start,
+   immediately redirects to this tool with
+   `#pb=<url-encoded {url, proof, provider}>` in the fragment, and removes
+   the stored copy. No poll window and no `/api` landing are involved; a
+   proof written at 9 s or at 90 s forwards the same. Fragments never leave
+   the browser; the tool strips the fragment from the URL immediately, fills
+   the form, and auto-issues. The key appears as usual. (A 400 ms fallback
+   timer and the old `/api` poll remain only as safety nets for manual-hook
+   use.)
+   Why v1.5.0: the v1.4.0 `/api` park was a JSON response page, where
+   userscripts never run. Its forwarder only worked when `oauth.result` was
+   written inside the `/oauth-return/` page's 10 s (250 ms × 40) poll window.
+   Proofs whose `/complete` call took longer than that navigated to `/api`
+   and were stranded there (measured live: forwards at +9.2 s and +9.4 s
+   worked; `/api` landings at +10.5 s to +20.0 s lost the proof).
 
 Notes: proofs are single-use and expire after 300 s, so finish the login
 promptly; don't share the redirect URL while it still shows `#pb=...`
@@ -109,9 +124,16 @@ promptly; don't share the redirect URL while it still shows `#pb=...`
 server users can point `TOOL_URL` in the userscript to
 `http://127.0.0.1:8765/`. Remove/disable the userscript to return to the
 manual flow below. Live end-to-end re-test of the auto path needs a fresh
-checkpoint link + a real Discord login in the user's browser (one-time
-Dec 23 ticket is consumed); the hook/forward logic reuses the exact
-mechanism verified live on 2026-12-23.
+checkpoint link + a real Google login in the user's browser; the hook and
+forward logic are covered offline by `D:\ios\test_us_v15.mjs` (Node harness
+with the real script) and the `test_tool.py` assertions. Server-side
+`/complete` rejections ("Google sign-in could not be verified") are separate
+from forwarding: on 2026-12-29 08:52–09:32 UTC six consecutive fresh Google
+flows on ticket `56c762` all passed the client checks (single `/complete`,
+state match, 2570-char captcha token, 540 ms response) and were refused by
+the server; if that recurs on a brand-new ticket with v1.5.0 diagnostics,
+try Discord (`AUTO_PROVIDER = "discord"`) once to tell a Google-only server
+problem from a session-wide one.
 
 ## Locked sessions (`account-unlock-required`) — verified 2026-12-23
 
