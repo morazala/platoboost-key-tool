@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Platoboost Delta Unlock Helper
 // @namespace    https://morazala.github.io/platoboost-key-tool/
-// @version      1.3.0
-// @description  One-time install: auto-hooks the Platoboost unlock flow (forces Linkvertise, parks the OAuth proof on /api), auto-clicks Continue + Continue with Google, then forwards the proof to the key tool which issues automatically. Captures the exact /complete error and flow timing/state when sign-in fails. The only manual step left is the Google login/authorize itself.
+// @version      1.4.0
+// @description  One-time install: auto-hooks the Platoboost unlock flow (forces Linkvertise, parks the OAuth proof on /api), auto-clicks Continue + Continue with Google, then forwards the proof to the key tool which issues automatically. Captures /start, /step and /complete requests/responses (XHR + fetch) and flow timing/state when sign-in fails. The only manual step left is the Google login/authorize itself.
 // @updateURL    https://morazala.github.io/platoboost-key-tool/delta-unlock.user.js
 // @downloadURL  https://morazala.github.io/platoboost-key-tool/delta-unlock.user.js
 // @author       morazala
@@ -18,7 +18,8 @@ var AUTO_PROVIDER = "google";
 var TOOL_URL = "https://morazala.github.io/platoboost-key-tool/";
 // Local diagnostic collector (started only while debugging failed sign-ins).
 // Sends redacted flow info (timings, lengths, state-match booleans, response
-// JSON with proof redacted). Never sends OAuth codes, secrets or captchas.
+// JSON with proof/key/token values redacted). Never sends OAuth codes,
+// secrets, captchas, tickets or proofs themselves.
 var DIAG_URL = "http://127.0.0.1:18766/diag";
 
 (function () {
@@ -26,10 +27,17 @@ var DIAG_URL = "http://127.0.0.1:18766/diag";
   if (window.__pbUnlockHelper) return;
   window.__pbUnlockHelper = true;
 
-  // 0) Diagnostics: exact /complete response + enough flow context to tell a
-  //    timing/state bug from a server-side account rejection. Only lengths,
-  //    booleans and redacted response JSON leave the page.
+  // 0) Diagnostics: /start, /step and /complete (the app uses XHR/axios for
+  //    session calls and fetch for /oauth-return) plus pending/return context,
+  //    so a timing/state/replay bug can be told apart from a server-side
+  //    rejection. Only lengths, booleans and redacted response JSON leave.
+  var origFetch = (typeof window.fetch === "function") ? window.fetch.bind(window) : null;
   var DIAG_TRAIL_KEY = "pb_diag_trail";
+  var diagSeq = 0;
+  function diagId() {
+    diagSeq++;
+    return Date.now().toString(36) + "-" + diagSeq + "-" + Math.random().toString(36).slice(2, 6);
+  }
   function diagTrail() {
     try {
       var t = JSON.parse(localStorage.getItem(DIAG_TRAIL_KEY) || "[]");
@@ -40,9 +48,36 @@ var DIAG_URL = "http://127.0.0.1:18766/diag";
     try {
       var t = diagTrail();
       t.push(entry);
-      if (t.length > 16) t = t.slice(-16);
+      if (t.length > 30) t = t.slice(-30);
       localStorage.setItem(DIAG_TRAIL_KEY, JSON.stringify(t));
       window.__pbDiagTrail = t;
+    } catch (e) {}
+  }
+  function sendDiag(payload) {
+    if (!DIAG_URL) return;
+    var body = JSON.stringify(payload);
+    if (origFetch) {
+      try {
+        origFetch(DIAG_URL, {
+          method: "POST",
+          mode: "no-cors",
+          headers: { "Content-Type": "text/plain" },
+          body: body,
+          keepalive: true
+        }).catch(function () {
+          try { var img = new Image(); img.src = DIAG_URL + "?d=" + encodeURIComponent(body); } catch (e) {}
+        });
+        return;
+      } catch (e) {}
+    }
+    try { var img2 = new Image(); img2.src = DIAG_URL + "?d=" + encodeURIComponent(body); } catch (e) {}
+  }
+  function recordDiag(entry, alsoTrail) {
+    try {
+      if (!entry.id) entry.id = diagId();
+      if (!entry.at) entry.at = Date.now();
+      if (alsoTrail !== false) diagPush(entry);
+      sendDiag(entry);
     } catch (e) {}
   }
   function summarizePending() {
@@ -84,143 +119,275 @@ var DIAG_URL = "http://127.0.0.1:18766/diag";
         errorDesc: qs.get("error_description") || null,
         stateLen: (state || "").length,
         stateMatchesPending: !!(pend && state && pend.flow === state),
+        authuser: qs.get("authuser"),
+        prompt: qs.get("prompt"),
         pendingAtLoad: summarizePending()
       };
-      diagPush({ type: "return_page", at: Date.now(), info: returnSummary });
+      recordDiag({ type: "return_page", at: Date.now(), info: returnSummary });
     }
   } catch (e) {}
 
   function summarizeRequestBody(body) {
+    if (body === undefined || body === null) return { parsed: false, type: "none" };
+    if (typeof body !== "string") {
+      var tag = Object.prototype.toString.call(body);
+      return { parsed: false, type: tag.replace(/^\[object |\]$/g, "").slice(0, 40) };
+    }
     try {
-      var o = typeof body === "string" ? JSON.parse(body) : body;
-      if (!o || typeof o !== "object") return { parsed: false };
-      return {
-        parsed: true,
-        keys: Object.keys(o),
-        ticketLen: String(o.ticket || "").length,
-        flowLen: String(o.flow || "").length,
-        secretLen: String(o.secret || "").length,
-        captchaLen: String(o.captcha || "").length,
-        hasCode: Object.prototype.hasOwnProperty.call(o, "code"),
-        codeLen: String(o.code || "").length,
-        hasError: Object.prototype.hasOwnProperty.call(o, "error"),
-        error: o.error || null
-      };
-    } catch (e) { return { parsed: false, error: String(e) }; }
-  }
-  function redactDiag(obj) {
-    try {
-      if (!obj || typeof obj !== "object") return obj;
-      var out = JSON.parse(JSON.stringify(obj));
-      if (out.data && typeof out.data === "object" && out.data.proof) {
-        out.data.proof = "<redacted len=" + String(out.data.proof).length + ">";
+      var o = JSON.parse(body);
+      if (!o || typeof o !== "object" || Array.isArray(o)) return { parsed: false, type: typeof o };
+      var out = { parsed: true, keys: Object.keys(o).slice(0, 24) };
+      ["ticket", "flow", "secret", "captcha", "code"].forEach(function (k) {
+        if (Object.prototype.hasOwnProperty.call(o, k)) out[k + "Len"] = String(o[k] || "").length;
+      });
+      out.hasCode = Object.prototype.hasOwnProperty.call(o, "code");
+      out.hasError = Object.prototype.hasOwnProperty.call(o, "error");
+      if (out.hasError) out.error = o.error || null;
+      if (Object.prototype.hasOwnProperty.call(o, "stream")) out.streamLen = String(o.stream || "").length;
+      if (Object.prototype.hasOwnProperty.call(o, "meta")) {
+        var mv = o.meta;
+        out.metaType = typeof mv;
+        out.metaLen = (typeof mv === "string") ? mv.length : null;
+        if (mv && typeof mv === "object") out.metaKeys = Object.keys(mv).slice(0, 16);
       }
+      if (Object.prototype.hasOwnProperty.call(o, "resolved")) {
+        var rv = o.resolved;
+        out.resolvedType = typeof rv;
+        out.resolved = (typeof rv === "boolean" || typeof rv === "number") ? rv : String(rv).slice(0, 40);
+      }
+      out.hasGoogleUnlock = Object.prototype.hasOwnProperty.call(o, "googleUnlock");
+      if (out.hasGoogleUnlock) out.googleUnlockLen = String(o.googleUnlock || "").length;
+      out.hasDiscordUnlock = Object.prototype.hasOwnProperty.call(o, "discordUnlock");
+      if (out.hasDiscordUnlock) out.discordUnlockLen = String(o.discordUnlock || "").length;
       return out;
-    } catch (e) { return { raw: String(obj).slice(0, 900) }; }
+    } catch (e) { return { parsed: false, textLen: body.length, error: String(e).slice(0, 80) }; }
   }
-  function recordComplete(provider, status, ok, text, reqSummary) {
-    var parsed = null;
-    try { parsed = JSON.parse(text); } catch (e) {}
-    var data = parsed && parsed.data;
-    var verified = !!(ok && parsed && parsed.success === true && data &&
-      data.status === "ready" && /^[A-Za-z0-9_-]{43}$/.test(String(data.proof || "")));
-    var diag = {
-      type: "complete",
-      at: Date.now(),
-      provider: provider,
-      status: status,
-      ok: !!ok,
-      verified: verified,
-      completeCalls: window.__pbCompleteCalls || null,
+
+  var SENSITIVE_KEY_RE = /^(proof|key|token|access_?token|refresh_?token|id_?token|authorization|secret|ticket|captcha|googleUnlock|discordUnlock)$/i;
+  function redactDeep(v, depth) {
+    if (depth > 6 || v === null || v === undefined) return v;
+    if (Array.isArray(v)) return v.slice(0, 20).map(function (x) { return redactDeep(x, depth + 1); });
+    if (typeof v === "object") {
+      var out = {};
+      Object.keys(v).forEach(function (k) {
+        if (SENSITIVE_KEY_RE.test(k)) out[k] = "<redacted len=" + String(v[k]).length + ">";
+        else out[k] = redactDeep(v[k], depth + 1);
+      });
+      return out;
+    }
+    if (typeof v === "string" && v.length > 1200) return v.slice(0, 1200) + "<truncated total=" + v.length + ">";
+    return v;
+  }
+
+  function summarizeUrlField(v, out, prefix) {
+    try {
+      var u = new URL(String(v), location.origin);
+      out[prefix + "UrlHostPath"] = u.origin + u.pathname;
+      var qk = [];
+      u.searchParams.forEach(function (val, k) { qk.push(k); });
+      out[prefix + "UrlQueryKeys"] = qk.slice(0, 20);
+    } catch (e) { out[prefix + "UrlLen"] = String(v).length; }
+  }
+  function summarizeResponse(parsed, text) {
+    if (!parsed || typeof parsed !== "object") {
+      return { json: false, textLen: String(text || "").length };
+    }
+    var out = { json: true, topKeys: Object.keys(parsed).slice(0, 24) };
+    if (parsed.success !== undefined) out.success = parsed.success === true;
+    if (parsed.code !== undefined) out.code = String(parsed.code).slice(0, 100);
+    if (parsed.message !== undefined) out.message = String(parsed.message || "").slice(0, 400);
+    if (parsed.providers !== undefined) out.providers = parsed.providers;
+    var d = parsed.data;
+    if (d && typeof d === "object") {
+      out.dataKeys = Object.keys(d).slice(0, 24);
+      if (d.status !== undefined) out.dataStatus = String(d.status).slice(0, 60);
+      if (d.proof !== undefined) out.proofLen = String(d.proof || "").length;
+      if (d.key !== undefined) out.keyLen = String(d.key || "").length;
+      if (d.minutesLeft !== undefined) out.minutesLeft = d.minutesLeft;
+      if (d.flow !== undefined) out.flowLen = String(d.flow || "").length;
+      if (d.url !== undefined) summarizeUrlField(d.url, out, "");
+      if (d.message !== undefined) out.dataMessage = String(d.message || "").slice(0, 300);
+      if (d.code !== undefined) out.dataCode = String(d.code).slice(0, 100);
+      if (d.data && typeof d.data === "object") {
+        var inner = d.data;
+        out.innerKeys = Object.keys(inner).slice(0, 20);
+        if (inner.flow !== undefined) out.innerFlowLen = String(inner.flow || "").length;
+        if (inner.url !== undefined) summarizeUrlField(inner.url, out, "inner");
+        if (inner.message !== undefined) out.innerMessage = String(inner.message || "").slice(0, 300);
+        if (inner.code !== undefined) out.innerCode = String(inner.code).slice(0, 100);
+        if (inner.status !== undefined) out.innerStatus = String(inner.status).slice(0, 60);
+        if (inner.proof !== undefined) out.innerProofLen = String(inner.proof || "").length;
+      }
+    }
+    return out;
+  }
+
+  function classifyApi(url) {
+    var s = String(url || "");
+    var m = s.match(/(?:\/api)?\/session\/(?:(google|discord)\/(start|complete)|step)(?:\?|$)/);
+    if (!m) return null;
+    if (m[2]) return { api: m[2], provider: m[1] };
+    return { api: "step", provider: null };
+  }
+
+  function handleApiResult(m) {
+    var at = Date.now();
+    var parsed = m.parsed;
+    if (parsed === undefined) {
+      try { parsed = JSON.parse(m.text); } catch (e) { parsed = null; }
+    }
+    var respSummary = summarizeResponse(parsed, m.text);
+    if (m.api === "complete") {
+      var d = parsed && parsed.data;
+      var verified = !!(m.ok && parsed && parsed.success === true && d &&
+        d.status === "ready" && /^[A-Za-z0-9_-]{43}$/.test(String(d.proof || "")));
+      var diag = {
+        id: diagId(),
+        type: "complete",
+        at: at,
+        provider: m.provider,
+        via: m.via,
+        status: m.status,
+        ok: !!m.ok,
+        verified: verified,
+        elapsedMs: m.startedAt ? (at - m.startedAt) : null,
+        completeCalls: window.__pbCompleteCalls || null,
+        request: m.reqSummary || null,
+        response: respSummary,
+        pending: summarizePending(),
+        returnPage: returnSummary,
+        trail: diagTrail().slice(-20),
+        body: redactDeep(parsed !== null ? parsed : String(m.text || "").slice(0, 900), 0)
+      };
+      try { window.__pbLastComplete = diag; } catch (e) {}
+      try { localStorage.setItem("pb_last_complete", JSON.stringify(diag)); } catch (e) {}
+      recordDiag(diag, false);
+      diagPush({ type: "complete_result", at: at, status: m.status, verified: verified, message: (parsed && parsed.message) || null });
+      return;
+    }
+    var ev = {
+      type: "api_response",
+      api: m.api,
+      provider: m.provider || null,
+      via: m.via,
+      at: at,
+      status: m.status,
+      ok: !!m.ok,
+      elapsedMs: m.startedAt ? (at - m.startedAt) : null,
+      response: respSummary,
+      pendingAfter: summarizePending()
+    };
+    try { localStorage.setItem("pb_last_" + (m.api === "start" ? "start" : "step"), JSON.stringify(ev)); } catch (e) {}
+    recordDiag(ev);
+  }
+
+  function recordApiRequest(api, provider, via, method, reqSummary, startedAt) {
+    if (api === "complete") window.__pbCompleteCalls = (window.__pbCompleteCalls || 0) + 1;
+    recordDiag({
+      type: "api_request",
+      api: api,
+      provider: provider || null,
+      via: via,
+      method: method || null,
+      at: startedAt,
+      call: api === "complete" ? window.__pbCompleteCalls : undefined,
       request: reqSummary || null,
       pending: summarizePending(),
-      returnPage: returnSummary,
-      trail: diagTrail().slice(-10),
-      body: redactDiag(parsed !== null ? parsed : String(text || "").slice(0, 900))
-    };
-    var body = JSON.stringify(diag);
-    try { window.__pbLastComplete = diag; } catch (e) {}
-    try { localStorage.setItem("pb_last_complete", body); } catch (e) {}
-    try { diagPush({ type: "complete_result", at: diag.at, status: status, verified: verified, message: (parsed && parsed.message) || null }); } catch (e) {}
-    try { var img = new Image(); img.src = DIAG_URL + "?d=" + encodeURIComponent(body); } catch (e) {}
-    try { fetch(DIAG_URL, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain" }, body: body, keepalive: true }).catch(function () {}); } catch (e) {}
-    return verified;
+      returnPage: returnSummary
+    });
   }
+
+  // 0a) XHR hook: the app's /session/{provider}/start and /session/step calls
+  //     go through XHR (axios), not fetch.
   try {
-    var origFetch = window.fetch;
-    if (typeof origFetch === "function") {
+    var origXhrOpen = XMLHttpRequest.prototype.open;
+    var origXhrSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      try {
+        this.__pbMeta = { method: String(method || "GET").toUpperCase(), url: String(url || "") };
+      } catch (e) {}
+      return origXhrOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function (body) {
+      var xhr = this;
+      try {
+        var meta = xhr.__pbMeta;
+        if (meta) {
+          var api = classifyApi(meta.url);
+          if (api) {
+            meta.api = api.api;
+            meta.provider = api.provider;
+            meta.startedAt = Date.now();
+            meta.reqSummary = summarizeRequestBody(body);
+            recordApiRequest(api.api, api.provider, "xhr", meta.method, meta.reqSummary, meta.startedAt);
+            xhr.addEventListener("loadend", function () {
+              try {
+                var status = 0, ok = false, text = "", parsed;
+                try { status = xhr.status || 0; ok = status >= 200 && status < 300; } catch (e) {}
+                var rt = "";
+                try { rt = xhr.responseType || ""; } catch (e) {}
+                try {
+                  if (rt === "json") parsed = xhr.response;
+                  else if (rt === "" || rt === "text") text = xhr.responseText;
+                } catch (e) {}
+                handleApiResult({
+                  api: meta.api,
+                  provider: meta.provider,
+                  via: "xhr",
+                  status: status,
+                  ok: ok,
+                  parsed: parsed,
+                  text: text,
+                  reqSummary: meta.reqSummary,
+                  startedAt: meta.startedAt
+                });
+              } catch (e) {}
+            });
+          }
+        }
+      } catch (e) {}
+      return origXhrSend.apply(this, arguments);
+    };
+  } catch (e) { /* XHR unavailable */ }
+
+  // 0b) fetch hook: /oauth-return/ posts /complete with fetch.
+  try {
+    if (origFetch) {
       window.fetch = function (input, init) {
         var url = "";
         try { url = typeof input === "string" ? input : (input && input.url) || ""; } catch (e) {}
-        var reqSummary = null;
-        var startInfo = null;
-        try {
-          var ms = url.match(/\/api\/session\/(google|discord)\/start(?:\?|$)/);
-          if (ms) {
-            startInfo = { at: Date.now(), provider: ms[1], pending: summarizePending() };
-            diagPush({ type: "start_request", at: startInfo.at, provider: ms[1], pending: startInfo.pending });
-          }
-          var mc = url.match(/\/api\/session\/(google|discord)\/complete(?:\?|$)/);
-          if (mc) {
-            window.__pbCompleteCalls = (window.__pbCompleteCalls || 0) + 1;
-            reqSummary = summarizeRequestBody(init && init.body);
-            diagPush({ type: "complete_request", at: Date.now(), provider: mc[1], call: window.__pbCompleteCalls, request: reqSummary });
-          }
-        } catch (e) {}
+        var api = null;
+        try { api = classifyApi(url); } catch (e) {}
+        var meta = null;
+        if (api) {
+          meta = { api: api.api, provider: api.provider, startedAt: Date.now() };
+          meta.reqSummary = summarizeRequestBody(init && init.body);
+          recordApiRequest(api.api, api.provider, "fetch", (init && init.method) || (input && input.method) || "GET", meta.reqSummary, meta.startedAt);
+        }
         var p = origFetch.apply(this, arguments);
-        try {
-          var ms2 = url.match(/\/api\/session\/(google|discord)\/start(?:\?|$)/);
-          if (ms2) {
+        if (meta) {
+          try {
             p.then(function (resp) {
               try {
                 resp.clone().text().then(function (text) {
                   try {
-                    var j = JSON.parse(text);
-                    var d = j && j.data;
-                    var inner = d && d.data;
-                    var si = {
-                      type: "start_response",
-                      at: Date.now(),
-                      provider: ms2[1],
+                    handleApiResult({
+                      api: meta.api,
+                      provider: meta.provider,
+                      via: "fetch",
                       status: resp.status,
                       ok: resp.ok,
-                      success: !!(j && j.success),
-                      message: (j && j.message) || null,
-                      flowLen: inner ? String(inner.flow || "").length : 0,
-                      urlHostPath: (function () { try { var u = new URL(inner.url); return u.origin + u.pathname; } catch (e) { return null; } })(),
-                      pendingAfter: summarizePending()
-                    };
-                    try { localStorage.setItem("pb_last_start", JSON.stringify(si)); } catch (e) {}
-                    diagPush(si);
+                      parsed: undefined,
+                      text: text,
+                      reqSummary: meta.reqSummary,
+                      startedAt: meta.startedAt
+                    });
                   } catch (e) {}
                 }).catch(function () {});
               } catch (e) {}
             }).catch(function () {});
-          }
-          var mc2 = url.match(/\/api\/session\/(google|discord)\/complete(?:\?|$)/);
-          if (mc2) {
-            p.then(function (resp) {
-              try {
-                resp.clone().text().then(function (text) {
-                  try { recordComplete(mc2[1], resp.status, resp.ok, text, reqSummary); } catch (e) {}
-                }).catch(function () {});
-              } catch (e) {}
-            }).catch(function () {});
-          }
-          if (/\/api\/session\/step(?:\?|$)/.test(url)) {
-            p.then(function (resp) {
-              try {
-                resp.clone().text().then(function (text) {
-                  try {
-                    var j = JSON.parse(text);
-                    var code = j && j.code;
-                    diagPush({ type: "step_response", at: Date.now(), status: resp.status, success: !!(j && j.success), code: code || null, providers: (j && j.providers) || null, message: (j && j.message) || null });
-                  } catch (e) {}
-                }).catch(function () {});
-              } catch (e) {}
-            }).catch(function () {});
-          }
-        } catch (e) {}
+          } catch (e) {}
+        }
         return p;
       };
     }
