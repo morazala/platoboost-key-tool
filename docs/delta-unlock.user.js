@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Platoboost Delta Unlock Helper
 // @namespace    https://morazala.github.io/platoboost-key-tool/
-// @version      1.5.1
-// @description  One-time install: auto-hooks the Platoboost unlock flow (forces Linkvertise, catches oauth.result the moment it is written and returns through a marked /oauth-return/?pb=1 page where the proof is forwarded instantly), auto-clicks Continue + Continue with Google, then sends the proof to the key tool which issues automatically. Captures /start, /step and /complete requests/responses (XHR + fetch) and flow timing/state when sign-in fails. The only manual step left is the Google login/authorize itself.
+// @version      1.6.0
+// @description  One-time install: fast-launches the Platoboost unlock by calling POST /api/session/{provider}/start directly (skips the Continue click, unlock modal and SPA wait; retries 429 rate limits) and navigates straight to the provider authorize URL; falls back to auto-click if /start fails. Forces Linkvertise, catches oauth.result the moment it is written and returns through a marked /oauth-return/?pb=1 page where the proof is forwarded instantly to the key tool which issues automatically. Captures /start, /step and /complete requests/responses (XHR + fetch) and flow timing/state when sign-in fails. The only manual step left is the Google login + captcha on /oauth-return/.
 // @updateURL    https://morazala.github.io/platoboost-key-tool/delta-unlock.user.js
 // @downloadURL  https://morazala.github.io/platoboost-key-tool/delta-unlock.user.js
 // @author       morazala
@@ -509,12 +509,276 @@ var DIAG_URL = "http://127.0.0.1:18766/diag";
     }
   } catch (e) {}
 
+  // 2b) Fast launch (v1.6.0): call the session start API directly from the
+  //     fresh link and navigate straight to the provider authorize URL,
+  //     bypassing the SPA's Continue click, shape-captcha gate, unlock modal
+  //     and render/wait time. The request/response contract was mapped from
+  //     the live bundle and verified against the live API:
+  //       POST /api/session/{provider}/start {ticket, secret} ->
+  //       {success:true, data:{flow:"<43>", url:".../api/session/{p}/authorize?state=<flow>"}}
+  //     /start is rate-limited (HTTP 429 {error:"rate-limited",
+  //     retry_after_ms}), so retries honor retry_after_ms (bounded), then
+  //     fall back to the normal auto-click path if anything fails.
+  //     Kill switch: localStorage.setItem("pb_fast_launch", "0").
+  var FAST_LAUNCH_OFF_KEY = "pb_fast_launch";
+  var FAST_LAUNCH_MARK_KEY = "pb_fast_launch";
+  var FAST_FLOW_RE = /^[A-Za-z0-9_-]{43}$/;
+  var FAST_MAX_ATTEMPTS = 3;
+  var fastLaunchActive = false;
+  var fastLaunchSucceeded = false;
+  var fastLaunchFinished = false;
+
+  function fastFingerprint(provider, ticket) {
+    var s = String(provider) + "|" + String(ticket);
+    var h = 0x811c9dc5;
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+    }
+    return h.toString(16);
+  }
+
+  function fastB64Url(bytes) {
+    var AL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    var out = "";
+    for (var i = 0; i < bytes.length; i += 3) {
+      var b0 = bytes[i];
+      var b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+      var b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+      out += AL.charAt(b0 >> 2) + AL.charAt(((b0 & 3) << 4) | (b1 >> 4));
+      if (i + 1 < bytes.length) out += AL.charAt(((b1 & 15) << 2) | (b2 >> 6));
+      if (i + 2 < bytes.length) out += AL.charAt(b2 & 63);
+    }
+    return out;
+  }
+
+  function fastRandomSecret() {
+    try {
+      var c = (typeof crypto !== "undefined" && crypto && typeof crypto.getRandomValues === "function") ? crypto : null;
+      if (!c) return null;
+      var bytes = new Uint8Array(32);
+      c.getRandomValues(bytes);
+      var s = fastB64Url(bytes);
+      return FAST_FLOW_RE.test(s) ? s : null;
+    } catch (e) { return null; }
+  }
+
+  function fastTicketFromLocation() {
+    try {
+      if (location.origin !== "https://auth.platorelay.com") return null;
+      var path = String(location.pathname || "");
+      if (path.indexOf("/oauth-return") === 0 || path.indexOf("/api") === 0) return null;
+      var qs = new URLSearchParams(location.search);
+      var t = qs.get("d") || qs.get("ticket") || "";
+      t = String(t || "").trim();
+      if (t.length < 8 || t.length > 4000 || /\s/.test(t)) return null;
+      return t;
+    } catch (e) { return null; }
+  }
+
+  function fastHasFreshPending(provider, ticket) {
+    try {
+      var p = JSON.parse(sessionStorage.getItem("oauth.pending") || "null");
+      if (!p || p.provider !== provider || p.ticket !== ticket) return false;
+      var age = Date.now() - Number(p.started || 0);
+      return age >= 0 && age < 600000;
+    } catch (e) { return false; }
+  }
+
+  function fastLaunchAllowed(provider, ticket, fp) {
+    try {
+      var off = String(localStorage.getItem(FAST_LAUNCH_OFF_KEY) || "").toLowerCase();
+      if (off === "0" || off === "off" || off === "false") return false;
+    } catch (e) {}
+    try {
+      if (sessionStorage.getItem(PENDING_FWD_KEY) || sessionStorage.getItem("oauth.result")) return false;
+    } catch (e) {}
+    if (fastHasFreshPending(provider, ticket)) return false;
+    try {
+      var m = JSON.parse(sessionStorage.getItem(FAST_LAUNCH_MARK_KEY) || "null");
+      if (m && m.fp === fp) {
+        var age = Date.now() - Number(m.at || 0);
+        if (m.ok === true && age >= 0 && age < 120000) return false;
+        if (m.ok === false && age >= 0 && age < 20000) return false;
+      }
+    } catch (e) {}
+    return true;
+  }
+
+  function fastRecord(stage, info) {
+    try {
+      var ev = { type: "fast_launch", stage: stage, at: Date.now(), provider: AUTO_PROVIDER };
+      if (info) { for (var k in info) { if (Object.prototype.hasOwnProperty.call(info, k)) ev[k] = info[k]; } }
+      recordDiag(ev);
+    } catch (e) {}
+  }
+
+  // One POST /api/session/{provider}/start attempt. Never throws; resolves
+  // {ok, status, json, networkError}.
+  function fastStartRequest(provider, ticket, secret) {
+    var f = origFetch;
+    if (!f) return Promise.resolve({ ok: false, status: 0, json: null, networkError: "no-fetch" });
+    var url = location.origin + "/api/session/" + provider + "/start";
+    var ctrl = null;
+    try { if (typeof AbortController !== "undefined") ctrl = new AbortController(); } catch (e) {}
+    var opts = {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "X-Client-Name": "platoboost webclient",
+        "X-Client-Version": "8.2.3"
+      },
+      body: JSON.stringify({ ticket: ticket, secret: secret })
+    };
+    if (ctrl) opts.signal = ctrl.signal;
+    return new Promise(function (resolve) {
+      var settled = false;
+      var timer = null;
+      function done(r) {
+        if (settled) return;
+        settled = true;
+        if (timer) { try { clearTimeout(timer); } catch (e) {} }
+        resolve(r);
+      }
+      if (ctrl) {
+        timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 9000);
+      }
+      try {
+        Promise.resolve(f(url, opts)).then(function (resp) {
+          var status = 0, ok = false;
+          try {
+            status = Number(resp.status || 0);
+            ok = (resp.ok === true) || (status >= 200 && status < 300);
+          } catch (e) {}
+          var textP;
+          try { textP = resp.text(); } catch (e) { textP = ""; }
+          Promise.resolve(textP).then(function (text) {
+            var j = null;
+            try { j = JSON.parse(String(text || "")); } catch (e) {}
+            done({ ok: ok, status: status, json: j });
+          }).catch(function () { done({ ok: ok, status: status, json: null }); });
+        }).catch(function (err) {
+          done({ ok: false, status: 0, json: null, networkError: String((err && err.name) || err || "network").slice(0, 60) });
+        });
+      } catch (e) {
+        done({ ok: false, status: 0, json: null, networkError: "exception" });
+      }
+    });
+  }
+
+  function fastLaunch() {
+    var provider = AUTO_PROVIDER;
+    var ticket = fastTicketFromLocation();
+    if (!ticket) return;
+    var fp = fastFingerprint(provider, ticket);
+    if (!fastLaunchAllowed(provider, ticket, fp)) {
+      fastRecord("skip", { reason: "disabled-or-already-started" });
+      return;
+    }
+    var secret = fastRandomSecret();
+    if (!secret) {
+      fastRecord("skip", { reason: "no-crypto" });
+      return;
+    }
+    fastLaunchActive = true;
+    var attempt = 0;
+    fastRecord("begin", { ticketLen: ticket.length });
+
+    function finishFallback(reason, extra) {
+      fastLaunchActive = false;
+      fastLaunchFinished = true;
+      fastLaunchSucceeded = false;
+      try {
+        sessionStorage.setItem(FAST_LAUNCH_MARK_KEY, JSON.stringify({ fp: fp, at: Date.now(), ok: false, reason: reason }));
+      } catch (e) {}
+      var info = { reason: reason, attempts: attempt };
+      if (extra) { for (var k in extra) { if (Object.prototype.hasOwnProperty.call(extra, k)) info[k] = extra[k]; } }
+      fastRecord("fallback", info);
+      try { tryAutoClick(); } catch (e) {}
+    }
+
+    function attemptStart() {
+      attempt++;
+      fastStartRequest(provider, ticket, secret).then(function (r) {
+        try {
+          var j = (r.json && typeof r.json === "object") ? r.json : {};
+          if (r.status === 429 || j.error === "rate-limited") {
+            if (attempt >= FAST_MAX_ATTEMPTS) {
+              finishFallback("rate-limited", { status: r.status });
+              return;
+            }
+            var wait = Number(j.retry_after_ms);
+            if (!(wait > 0)) wait = 2000;
+            wait = Math.max(250, Math.min(wait + 150, 8000));
+            fastRecord("rate_limited", { attempt: attempt, status: r.status, waitMs: wait });
+            setTimeout(attemptStart, wait);
+            return;
+          }
+          if (!r.ok || j.success !== true || !j.data || typeof j.data !== "object") {
+            finishFallback(r.networkError ? "network" : "start-rejected", {
+              status: r.status,
+              message: (j && j.message !== undefined) ? String(j.message).slice(0, 160) : null
+            });
+            return;
+          }
+          var flow = String(j.data.flow || "");
+          var authUrl = String(j.data.url || "");
+          if (!FAST_FLOW_RE.test(flow)) {
+            finishFallback("bad-flow", { status: r.status });
+            return;
+          }
+          var u = null;
+          try { u = new URL(authUrl, location.origin); } catch (e) {}
+          if (!u || u.origin !== location.origin || u.pathname !== "/api/session/" + provider + "/authorize") {
+            finishFallback("bad-url", { status: r.status });
+            return;
+          }
+          try {
+            sessionStorage.setItem("oauth.pending", JSON.stringify({
+              provider: provider,
+              ticket: ticket,
+              secret: secret,
+              returnUrl: RETURN_URL,
+              selectedPlatform: "linkvertise",
+              started: Date.now(),
+              flow: flow
+            }));
+          } catch (e) {}
+          try {
+            sessionStorage.setItem(FAST_LAUNCH_MARK_KEY, JSON.stringify({ fp: fp, at: Date.now(), ok: true }));
+          } catch (e) {}
+          fastLaunchActive = false;
+          fastLaunchFinished = true;
+          fastLaunchSucceeded = true;
+          fastRecord("ok", {
+            status: r.status,
+            flowLen: flow.length,
+            urlHostPath: u.origin + u.pathname,
+            attempts: attempt
+          });
+          try { location.assign(u.href); } catch (e) {
+            try { location.href = u.href; } catch (e2) {}
+          }
+        } catch (e) {
+          finishFallback("exception");
+        }
+      });
+    }
+    attemptStart();
+  }
+
+  // 2c) Kick off fast launch at document-start (independent of SPA render).
+  try { fastLaunch(); } catch (e) {}
+
   // 3) Auto-click: Continue -> (unlock modal) -> Continue with Google/Discord.
   //    The provider login/authorize page itself is never automated.
   var clickedContinue = false;
   var clickedProvider = false;
   var observer = null;
   function tryAutoClick() {
+    if (fastLaunchActive || fastLaunchSucceeded) return;
     if (clickedProvider) return;
     var prov = btnByText(AUTO_PROVIDER === "google" ? "Continue with Google" : "Continue with Discord");
     if (prov) {

@@ -71,22 +71,41 @@ The tool posts the returned `FREE_...` key in the page/log. Ticket and key
 are bearer credentials — never commit a live ticket; the live tests read
 the URL from an env var/argv.
 
-## Fastest locked-session flow (userscript) — added 2026-12-27
+## Fastest locked-session flow (userscript) — added 2026-12-27, v1.6.0 fast launch 2026-12-31
 
 The manual flow below needs, per key: open link → Continue → paste console
 hook → click Discord → Discord login → copy `oauth.result` → paste proof →
 Issue. `docs/delta-unlock.user.js` (served by GitHub Pages at
 `https://morazala.github.io/platoboost-key-tool/delta-unlock.user.js` and by
 the local server at `/delta-unlock.user.js`) removes every step except the
-Google login itself (default provider; Discord available in-script). Install it **once** in Tampermonkey/Violentmonkey,
-then per key:
+Google login + captcha itself (default provider; Discord available in-script).
+Install it **once** in Tampermonkey/Violentmonkey, then per key:
 
-1. Open the fresh checkpoint link. The helper (document-start) installs the
-   `oauth.pending` rewrite itself — no console paste —, auto-clicks
-   **Continue**, then auto-clicks **Continue with Google** when the unlock
-   modal appears (default provider is Google — it worked first-try on
-   2026-12-27 where Discord failed verification; change `AUTO_PROVIDER`
-   to `"discord"` in the script for Discord).
+1. Open the fresh checkpoint link. **v1.6.0 fast launch:** at document-start
+   the helper generates the same 32-byte base64url `secret` (43 chars) the
+   SPA uses, calls `POST /api/session/{provider}/start {ticket, secret}`
+   itself, validates `{success:true, data:{flow, url}}` (43-char flow,
+   same-origin `/api/session/{provider}/authorize` URL), writes the SPA's
+   `oauth.pending` `{provider, ticket, secret, returnUrl, selectedPlatform:
+   "linkvertise", started, flow}`, and navigates straight to the provider
+   authorize URL. This skips the SPA's Continue click, shape-captcha gate,
+   unlock modal and wait time. `/start` is rate-limited (`HTTP 429
+   {success:false, error:"rate-limited", retry_after_ms}`), so retries honor
+   `retry_after_ms` (+150 ms jitter, bounded to 250–8000 ms, max 3 attempts).
+   On any failure (rate-limited out, rejected, bad flow/URL, network, timeout,
+   no WebCrypto) it records the reason in diagnostics and falls back to the
+   old auto-click path (Continue → Continue with Google/Discord) on the same
+   page — no reload needed. Kill switch:
+   `localStorage.setItem("pb_fast_launch", "0")`; `"1"`/remove re-enables.
+   A sessionStorage loop guard blocks repeat fast launches for the same
+   ticket/provider while `oauth.pending` is fresh, after a success (2 min)
+   or after a failure (20 s). Live-verified server-side: `/start` shape,
+   302 authorize URL with PKCE/nonce/state, and the 429 shape;
+   the fast-launch logic itself is covered offline by
+   `D:\ios\test_us_v16.mjs` (mocked fetch) alongside the v1.5 harness.
+   Still unavoidable: a real Google/Discord login and the site's captcha on
+   `/oauth-return/` — no API shortcut exists (step without a real proof
+   always returns `account-unlock-required`).
 2. Finish the Google login/authorize. This is the one unavoidable human
    step: Platoboost's server mints the 43-char proof only after a real
    OAuth code exchange (plus the site's captcha check on `/oauth-return/`,
@@ -125,8 +144,11 @@ server users can point `TOOL_URL` in the userscript to
 `http://127.0.0.1:8765/`. Remove/disable the userscript to return to the
 manual flow below. Live end-to-end re-test of the auto path needs a fresh
 checkpoint link + a real Google login in the user's browser; the hook and
-forward logic are covered offline by `D:\ios\test_us_v15.mjs` (Node harness
-with the real script) and the `test_tool.py` assertions. Server-side
+forward logic are covered offline by `D:\ios\test_us_v15.mjs` and the
+v1.6.0 fast-launch/429-retry/fallback logic by `D:\ios\test_us_v16.mjs`
+(Node harnesses with the real script) plus the `test_tool.py` assertions.
+Fast launch does not remove the provider login or captcha; it removes the
+SPA clicks/wait before the authorize page. Server-side
 `/complete` rejections ("Google sign-in could not be verified") are separate
 from forwarding: on 2026-12-29 08:52–09:32 UTC six consecutive fresh Google
 flows on ticket `56c762` all passed the client checks (single `/complete`,
