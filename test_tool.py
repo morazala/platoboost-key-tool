@@ -101,6 +101,14 @@ for needle in ["==UserScript==", "@match        https://auth.platorelay.com/*",
                "if (maybeForwardProof() === true) return;",
                "type: \"oauth_result\"", "type: \"forward\"",
                "pb_auto_provider", "savedProvider",
+               # v1.6.0 fast launch: direct /start + 429 retry + fallback
+               "@version      1.6.0", "function fastLaunch",
+               "function fastRandomSecret", "function fastStartRequest",
+               "/api/session/", '"X-Client-Name": "platoboost webclient"',
+               '"X-Client-Version": "8.2.3"', "rate-limited",
+               "retry_after_ms", "location.assign(u.href)",
+               'FAST_LAUNCH_OFF_KEY = "pb_fast_launch"',
+               "fastLaunchActive || fastLaunchSucceeded",
                # manual console hook (README / UIs) still parks on /api
                "oauth.result", "#pb=", "Continue with Discord",
                'AUTO_PROVIDER = "google"']:
